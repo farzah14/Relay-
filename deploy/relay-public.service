@@ -1,0 +1,23 @@
+[Unit]
+Description=Relay public pairing service
+Wants=network-online.target
+After=network-online.target tailscaled.service
+
+[Service]
+Type=simple
+User=relay
+Group=relay
+WorkingDirectory=/opt/relay
+StateDirectory=relay
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/opt/relay/.venv/bin/python /opt/relay/relay_service.py --database /var/lib/relay/devices.sqlite3 --trusted-proxy --max-rooms 5
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

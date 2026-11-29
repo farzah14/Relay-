@@ -1,0 +1,14 @@
+[Unit]
+Description=Relay public pairing service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/relay-public
+UMask=0077
+ExecStart=%h/.local/share/relay-public/.venv/bin/python %h/.local/share/relay-public/relay_service.py --database %h/.local/state/relay-public/devices.sqlite3 --trusted-proxy --max-rooms 5
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

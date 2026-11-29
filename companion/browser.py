@@ -25,7 +25,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 import qrcode
 from qrcode.image.svg import SvgPathFillImage
 
-from internet import InternetConfig, InternetInvitation
+from internet import InternetConfig, InternetInvitation, load_config, save_config
 from remote_input import desktop_input
 from server import Pairing, PairingServer, Rejected, default_address, private_address
 
@@ -93,7 +93,7 @@ class Dashboard:
         self.fingerprint = fingerprint
         self.token = secrets.token_urlsafe(32)
         self.invite = None
-        self.config = None
+        self.config = load_config()
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.last_activity = time.monotonic()
@@ -114,7 +114,8 @@ class Dashboard:
                 "connected": status["connected"], "relay": self.config.origin if self.config else None,
                 "sessionId": status["session_id"], "sharing": status["sharing"],
                 "input": status["input"], "inputClient": status["input_client"], "inputReady": status["input_ready"],
-                "invite": {"state": invite_status, "seconds": invite_time},
+                "invite": {"state": invite_status, "seconds": invite_time,
+                           "error": self.invite.error if self.invite else ""},
             }
 
     def action(self, path, body):
@@ -146,7 +147,7 @@ class Dashboard:
             elif path == "/api/configure":
                 if pending or self.pairing.snapshot()["connected"]:
                     raise Rejected(409, "Finish or disconnect the current pairing first.")
-                address, token = body.get("address"), body.get("token")
+                address, token = body.get("address"), body.get("token", "")
                 if not isinstance(address, str) or not isinstance(token, str):
                     raise Rejected(400, "Enter the relay address and registration token.")
                 try:
@@ -156,6 +157,11 @@ class Dashboard:
                 if self.invite:
                     self.invite.close()
                 self.invite = None
+                if config.host_token:
+                    try:
+                        save_config(config)
+                    except OSError as error:
+                        raise Rejected(500, "Could not save relay settings. Check local file permissions.") from error
                 self.config = config
             elif path == "/api/create-invite":
                 if not self.config:

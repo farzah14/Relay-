@@ -10,19 +10,19 @@ Relay opens a local pairing page in your default browser. Use it to see the QR c
 
 ## View your laptop screen live
 
-Pair your phone, then click **Share screen** on the laptop's Relay page. Choose a screen, window, or tab in the browser's picker. The **Live screen** view on Android updates while sharing. Click **Stop sharing** on the laptop to clear the phone's view.
+In Relay Desktop 0.6.1, click **Approve and share** when your phone requests pairing. Relay opens the browser screen picker immediately and requests controls automatically once the live screen and a compatible phone are ready. Browser and desktop permission dialogs still need your approval. If you cancel screen selection, the phone stays paired and you can retry with **Share screen**. Choose a screen, window, or tab in the browser's picker. The **Live screen** view on Android updates while sharing. Click **Stop sharing** on the laptop to clear the phone's view.
 
 On Wayland, the browser and desktop need a working screen-sharing portal. For viewing over the internet, use a hosted relay version that already supports live viewing.
 
-For an internet invitation, choose **Over the internet** in the browser. Enter your hosted relay address and its registration token, save the settings, then choose **Create invitation** and **Copy invitation**. Paste the invitation into Relay on Android. The hosted relay setup is below.
+For an internet invitation, choose **Over the internet**, then **Create invitation** and **Copy invitation**. Public relays register each laptop automatically. The default relay is hosted on CachyOS; availability depends on the server staying online. **Change relay** supports another WSS address; leave the token empty for automatic registration, or enter a legacy self-hosted token. Paste the invitation into Relay on Android. The hosted relay setup is below.
 
 ## Use the phone as a touchpad and keyboard
 
 1. Install Relay 0.5.4 on both devices, pair the phone, and start screen sharing. The live connection targets up to 20 frames per second. When acknowledgements slow down, Relay reduces the JPEG size and limits the amount of video waiting for delivery. Either device can still pair with Relay 0.4.0 using the earlier polling mode.
-2. Click **Enable controls** on the laptop's Relay page. On Wayland, approve remote control in the desktop permission dialog. If permission is declined, you can keep watching the live screen and try granting access again.
+2. Relay Desktop 0.6.1 requests controls automatically after sharing starts. On Wayland, allow remote interaction in the desktop permission dialog and approve it. If automatic setup did not succeed, click **Enable controls** to retry. If permission is declined, you can keep watching the live screen and try granting access again.
 3. Open **Touchpad**, then slide to move the cursor or tap to left-click. Use **Right click** or the scroll buttons as needed. Tap **Drag**, then slide on the pad and lift your finger to release.
 4. Open **Keyboard**, compose text, and tap **Send**. In clipboard mode, this replaces the laptop clipboard and sends the standard paste shortcut to the focused app. If the Wayland clipboard portal is unavailable, Relay can type up to 80 ASCII characters per send with keyboard permission. Enter, Backspace, Esc, and the arrow buttons work immediately when keyboard access is available.
-5. Click **Disable controls** to keep viewing with input disabled. **Stop sharing** and **Disconnect** also revoke input. If drag updates stop reaching the laptop, Relay releases the mouse button after 2.5 seconds.
+5. Click **Disable controls** to keep viewing with input disabled; Relay will not enable them again automatically during that share. **Stop sharing** and **Disconnect** also revoke input. If drag updates stop reaching the laptop, Relay releases the mouse button after 2.5 seconds.
 
 X11 requires the XTest extension. Wayland requires a desktop that exposes pointer or keyboard devices through the XDG Remote Desktop portal. The clipboard portal is optional. Relay shows the phone which capabilities were granted. Android releases before 0.4.0 can view the live screen and need an update to use controls.
 
@@ -53,7 +53,7 @@ The browser dashboard displays the computer's address, a computer ID, a pairing 
 1. Open `Relay-pairing.apk` on an Android 8.0 or later phone. If the previous Relay preview is installed, choose **Update**.
 2. Connect your phone and computer to the same Wi-Fi network.
 3. Open Relay on the phone and tap **Scan QR code**. Center the entire QR code and its white border in the camera frame. You can also tap **Enter details manually** and copy the address, computer ID, and code from the Linux window.
-4. Select **Approve** on Linux. Both devices should show that they are paired.
+4. Select **Approve and share** on Linux, then select the screen in the browser picker and approve desktop controls. Both devices should show that they are paired.
 5. Disconnect from either device to end the session.
 
 The QR code includes the full certificate fingerprint and manual entry uses the displayed computer ID. Pairing codes expire after five minutes. With the phone app in the background, the connection expires after 45 seconds without a heartbeat.
@@ -62,7 +62,11 @@ The QR code includes the full certificate fingerprint and manual entry uses the 
 
 Internet pairing requires a hosted relay. Deploy it on an internet-accessible server or use a relay configured for you. The computer can then connect to the relay from home, while the Android phone connects from mobile data or another Wi-Fi network.
 
-### Host the relay
+### Public relay on CachyOS with Tailscale Funnel
+
+Use the [CachyOS deployment guide](deploy/PUBLIC-RELAY.md). This mode needs no separate domain or router port forwarding. Users need neither Tailscale nor an account, and each session still needs laptop approval.
+
+### Host the relay with a domain (legacy shared-token mode)
 
 1. Point a DNS name you control at a server with Docker Compose and allow inbound TCP ports 80 and 443 on that server. Caddy will provision the HTTPS certificate for the relay.
 2. Copy `deploy/relay.env.example` to `deploy/relay.env`. Set `RELAY_DOMAIN` to the DNS name, and generate the registration token with `openssl rand -hex 32`. Enter it as `RELAY_HOST_TOKEN` in the environment file and keep that file private.

@@ -2,6 +2,10 @@ import asyncio
 import base64
 import hashlib
 import json
+import os
+import re
+from pathlib import Path
+import tempfile
 import secrets
 import socket
 import threading
@@ -9,7 +13,7 @@ import time
 from urllib.parse import urlsplit
 
 from websockets.asyncio.client import connect
-from websockets.exceptions import WebSocketException
+from websockets.exceptions import WebSocketException, InvalidStatus, ConnectionClosed
 
 from server import SESSION_LIFETIME, PairingHandler, PairingServer, Rejected
 
@@ -18,18 +22,71 @@ INVITE_SECONDS = 300
 FRAME_SIZE = 32768
 
 
+DEFAULT_RELAY = "wss://cachyos-x8664.tail7c3342.ts.net:8443"
+
+
+def config_path():
+    return Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "relay" / "internet.json"
+
+
+def load_config():
+    origin = os.environ.get("RELAY_PUBLIC_URL", DEFAULT_RELAY)
+    try:
+        data = json.loads(config_path().read_text())
+        return InternetConfig(data["origin"], data["token"], data.get("device"))
+    except FileNotFoundError:
+        return InternetConfig(origin)
+    except (OSError, ValueError, KeyError, TypeError):
+        # Keep LAN usable; don't silently replace a damaged saved credential.
+        return None
+
+
+def save_config(config):
+    path = config_path()
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as output:
+            json.dump({"origin": config.origin, "device": config.device, "token": config.host_token}, output)
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
 class InternetConfig:
-    def __init__(self, relay_url, host_token):
+    def __init__(self, relay_url, host_token="", device=None):
         relay = urlsplit(relay_url)
         if (relay.scheme != "wss" or not relay.hostname or relay.path not in ("", "/")
                 or relay.username is not None or relay.query or relay.fragment
                 or not relay_url.isascii() or any(character.isspace() for character in relay_url)
                 or relay.port is not None and not 1 <= relay.port <= 65535):
             raise ValueError("Use a secure relay address like wss://relay.example.com.")
-        if len(host_token) < 32 or not host_token.isascii() or any(c.isspace() for c in host_token):
+        if host_token and (len(host_token) < 32 or not host_token.isascii() or any(c.isspace() for c in host_token)):
             raise ValueError("Set RELAY_HOST_TOKEN to the relay's registration token.")
         self.origin = f"wss://{relay.netloc}"
         self.host_token = host_token
+        self.device = device
+
+    async def enroll(self):
+        if self.host_token:
+            return
+        async with connect(self.origin + "/v1/register", proxy=None, compression=None,
+                           max_size=4096, open_timeout=8, close_timeout=2) as socket:
+            await socket.send(json.dumps({"version": 1}))
+            data = json.loads(await asyncio.wait_for(socket.recv(), 8))
+            if not isinstance(data, dict):
+                raise ValueError("Invalid registration response")
+            token, device = data.get("token"), data.get("device")
+            if (not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token)
+                    or not isinstance(device, str) or not re.fullmatch(r"[A-Za-z0-9_-]{32}", device)):
+                raise ValueError("Invalid registration response")
+            self.host_token, self.device = token, device
+            try:
+                save_config(self)
+            except OSError:
+                self.host_token, self.device = "", None
+                raise
 
 
 class InternetApproval:
@@ -94,6 +151,7 @@ class InternetInvitation:
         }, separators=(",", ":"))
         self.invitation = "relay-invite-v1:" + base64.urlsafe_b64encode(payload.encode()).decode().rstrip("=")
         self.state = "starting"
+        self.error = ""
         self.stop = threading.Event()
         self.lock = threading.Lock()
         self.loop = None
@@ -118,7 +176,21 @@ class InternetInvitation:
             asyncio.run(self._tunnel())
         except asyncio.CancelledError:
             pass
-        except (OSError, WebSocketException, ValueError, asyncio.TimeoutError):
+        except (OSError, WebSocketException, ValueError, asyncio.TimeoutError) as error:
+            self.error = "Could not reach the relay. Check your internet connection."
+            if isinstance(error, PermissionError):
+                self.error = "Could not save this laptop credential. Check local file permissions."
+            elif isinstance(error, InvalidStatus):
+                code = error.response.status_code
+                if code == 403:
+                    self.error = "This laptop credential is invalid or revoked. Contact the relay operator."
+                elif code == 429:
+                    self.error = "Registration limit reached. Try again in an hour."
+            elif isinstance(error, ConnectionClosed) and error.rcvd:
+                if error.rcvd.code == 1013:
+                    self.error = "The relay is full or this laptop already has an invitation. Try later."
+                elif error.rcvd.code == 1008:
+                    self.error = "The relay ended access: credential revoked or session traffic limit reached."
             if not self.stop.is_set():
                 self.state = "failed"
         finally:
@@ -145,6 +217,7 @@ class InternetInvitation:
                 self.task = None
 
     async def _relay(self, local_port):
+        await self.config.enroll()
         headers = {"Authorization": f"Bearer {self.config.host_token}"}
         url = f"{self.config.origin}/v1/host/{self.room}"
         async with connect(url, additional_headers=headers, proxy=None, compression=None, max_size=FRAME_SIZE,

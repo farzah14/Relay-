@@ -29,7 +29,7 @@
       </div>
       <div class="actions">
         <button id="decline" type="button">Decline</button>
-        <button id="approve" class="primary" type="button">Approve</button>
+        <button id="approve" class="primary" type="button">Approve and share</button>
         <button id="disconnect" type="button">Disconnect phone</button>
       </div>
     </section>
@@ -77,8 +77,8 @@
         <form id="relay-form">
           <label for="relay-address">Hosted relay address</label>
           <input id="relay-address" type="url" placeholder="wss://relay.example.com" maxlength="255" required>
-          <label for="relay-token">Relay registration token</label>
-          <input id="relay-token" type="password" autocomplete="off" placeholder="Token from your relay setup" maxlength="256" required>
+          <label for="relay-token">Registration token (optional for public relays)</label>
+          <input id="relay-token" type="password" autocomplete="off" placeholder="Leave blank for automatic registration" maxlength="256">
           <p>Your relay host provides the address and token.</p>
           <button class="primary" type="submit">Save relay settings</button>
         </form>

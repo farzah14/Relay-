@@ -86,7 +86,7 @@ function render() {
     expired: "The invitation expired. Create a new one.",
     ended: "The connection ended. Create a new invitation to pair again.",
   };
-  el("invite-status").textContent = descriptions[phase];
+  el("invite-status").textContent = phase === "failed" && state.invite.error ? state.invite.error : descriptions[phase];
   el("create").hidden = ["starting", "ready", "attached"].includes(phase);
   el("copy-invite").hidden = phase !== "ready";
   el("cancel-invite").hidden = el("create").hidden;
@@ -122,6 +122,7 @@ function renderInput() {
 
 async function changeInput(enable) {
   if (!share || changingInput) return;
+  share.autoInput = false;
   changingInput = true;
   renderInput();
   try {
@@ -137,6 +138,10 @@ el("disable-input").onclick = () => changeInput(false);
 async function refresh() {
   latest = await request("state");
   render();
+  // One attempt per share; denial or Disable controls must never trigger a prompt loop.
+  if (share?.autoInput && latest.inputReady && latest.inputClient && latest.input?.state === "disabled") {
+    changeInput(true);
+  }
 }
 
 async function poll() {
@@ -173,7 +178,12 @@ async function copy(value, label) {
 el("lan-tab").onclick = () => { selected = "lan"; render(); };
 el("internet-tab").onclick = () => { selected = "internet"; render(); };
 el("refresh").onclick = () => action("refresh");
-el("approve").onclick = () => action("approve", { id: latest.pending?.id });
+el("approve").onclick = () => {
+  const id = latest.pending?.id;
+  if (!id || pickingScreen) return;
+  // Start capture in this click handler, before waiting for the approval request.
+  return startShare(id, action("approve", { id }));
+};
 el("decline").onclick = () => action("decline", { id: latest.pending?.id });
 el("disconnect").onclick = () => action("disconnect");
 el("create").onclick = () => action("create-invite");
@@ -567,14 +577,13 @@ function sendFrames(current, initialCodec, h264Codec) {
   };
 }
 
-el("start-screen").onclick = async () => {
-  if (pickingScreen || share || !latest?.sessionId) return;
+async function startShare(sessionId = latest?.sessionId, approval = null) {
+  if (pickingScreen || share || !sessionId) return;
   if (!navigator.mediaDevices?.getDisplayMedia) {
     screenControls("Open Relay Desktop in a browser with screen sharing support, such as Chrome or Firefox.");
     return;
   }
   pickingScreen = true;
-  const sessionId = latest.sessionId;
   screenControls("Choose what to share in your browser.");
   let stream;
   let key;
@@ -584,6 +593,8 @@ el("start-screen").onclick = async () => {
     stream = await navigator.mediaDevices.getDisplayMedia({
       video: { frameRate: { ideal: 30, max: 30 }, cursor: "always" }, audio: false,
     });
+    if (approval && !await approval) throw new Error("Pairing was not approved.");
+    if (latest?.sessionId !== sessionId) throw new Error("The paired session ended.");
     const track = stream.getVideoTracks()[0];
     if (typeof MediaStreamTrackProcessor !== "function") {
       video = document.createElement("video");
@@ -597,7 +608,7 @@ el("start-screen").onclick = async () => {
     const started = await request("screen/start", { sessionId });
     key = started.key;
     if (track.readyState !== "live") throw new Error("Screen sharing was cancelled.");
-    const current = { key, sessionId, stream, video };
+    const current = { key, sessionId, stream, video, autoInput: true };
     share = current;
     track.addEventListener("ended", () => {
       if (share === current) stopShare();
@@ -605,6 +616,7 @@ el("start-screen").onclick = async () => {
     screenControls("Your screen is visible on your paired phone. Keep this page open.");
     sendFrames(current, started.codec, await h264CodecPromise);
   } catch {
+    if (share?.stream === stream) stopShare();
     if (stream) stream.getTracks().forEach(track => track.stop());
     if (video) {
       video.srcObject = null;
@@ -616,7 +628,8 @@ el("start-screen").onclick = async () => {
     pickingScreen = false;
     el("start-screen").disabled = false;
   }
-};
+}
+el("start-screen").onclick = () => startShare();
 el("stop-screen").onclick = () => stopShare();
 
 if (authorization) {
