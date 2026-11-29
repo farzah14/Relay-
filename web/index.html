@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#151517">
+  <title>Relay Desktop · Pair your phone</title>
+  <link rel="icon" href="/relay.png">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main class="shell">
+    <header class="top">
+      <div class="brand"><img src="/relay.png" alt="" width="42" height="42"><span>Relay</span></div>
+      <div class="computer"><span>This computer</span><strong id="computer">Connecting…</strong></div>
+      <button id="stop" class="text" type="button">Quit Relay</button>
+    </header>
+    <section class="intro">
+      <p class="eyebrow">Android pairing</p>
+      <h1>Pair your phone</h1>
+      <p>Open Relay on your Android phone and choose how you want to connect.</p>
+    </section>
+    <p id="notice" class="notice" role="status" hidden></p>
+    <section id="session" class="panel session" aria-labelledby="session-title" hidden>
+      <div>
+        <h2 id="session-title"></h2>
+        <p id="session-device"></p>
+      </div>
+      <div class="actions">
+        <button id="decline" type="button">Decline</button>
+        <button id="approve" class="primary" type="button">Approve</button>
+        <button id="disconnect" type="button">Disconnect phone</button>
+      </div>
+    </section>
+    <section id="screen-panel" class="panel" hidden aria-labelledby="screen-title">
+      <h2 id="screen-title">Share your screen</h2>
+      <p id="screen-status" role="status">Choose a screen or window to view on your phone.</p>
+      <div class="actions"><button id="start-screen" class="primary" type="button">Share screen</button>
+      <button id="stop-screen" type="button" hidden>Stop sharing</button></div>
+    </section>
+    <div id="methods">
+      <nav class="switch" aria-label="Pairing method">
+        <button id="lan-tab" type="button" aria-controls="lan" aria-pressed="true">Same Wi-Fi</button>
+        <button id="internet-tab" type="button" aria-controls="internet" aria-pressed="false">Over the internet</button>
+      </nav>
+      <section id="lan" class="panel lan" aria-label="Same Wi-Fi pairing">
+        <div class="scan">
+          <div class="qr-frame">
+            <img id="qr" width="228" height="228" alt="Scan this pairing QR code with Relay on Android" hidden>
+            <p id="qr-empty">Getting your pairing code…</p>
+          </div>
+          <h2>Scan with Relay</h2>
+          <p>Connect both devices to the same Wi-Fi, then tap <b>Scan QR code</b> on your phone.</p>
+        </div>
+        <div class="manual">
+          <h2>Enter details manually</h2>
+          <p>Use these values in the Android app.</p>
+          <dl class="details">
+            <div><dt>Computer address</dt><dd id="address">—</dd><button class="small" data-copy="address" type="button" aria-label="Copy computer address">Copy</button></div>
+            <div><dt>Computer ID</dt><dd id="identity">—</dd><button class="small" data-copy="identity" type="button" aria-label="Copy computer ID">Copy</button></div>
+            <div><dt>Pairing code</dt><dd id="code">—</dd><button class="small" data-copy="code" type="button" aria-label="Copy pairing code">Copy</button></div>
+          </dl>
+          <div class="tools"><span id="code-status">Connecting…</span><button id="refresh" type="button">New code</button></div>
+        </div>
+      </section>
+      <section id="internet" class="panel internet" hidden aria-labelledby="internet-title">
+        <h2 id="internet-title">Create an internet invitation</h2>
+        <p>Use this option when your phone is on mobile data or another network.</p>
+        <form id="relay-form">
+          <label for="relay-address">Hosted relay address</label>
+          <input id="relay-address" type="url" placeholder="wss://relay.example.com" maxlength="255" required>
+          <label for="relay-token">Relay registration token</label>
+          <input id="relay-token" type="password" autocomplete="off" placeholder="Token from your relay setup" maxlength="256" required>
+          <p>Your relay host provides the address and token.</p>
+          <button class="primary" type="submit">Save relay settings</button>
+        </form>
+        <div id="invitation" hidden>
+          <p id="relay-origin" class="relay-origin"></p>
+          <p id="invite-status" class="invite-status" role="status"></p>
+          <div class="actions">
+            <button id="create" class="primary" type="button">Create invitation</button>
+            <button id="copy-invite" class="primary" type="button" hidden>Copy invitation</button>
+            <button id="cancel-invite" type="button" hidden>Cancel invitation</button>
+            <button id="settings" class="text" type="button">Edit relay settings</button>
+          </div>
+          <textarea id="invite-text" readonly hidden aria-label="Internet invitation"></textarea>
+        </div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

@@ -1,0 +1,6 @@
+*
+!relay_service.py
+!deploy
+deploy/*
+!deploy/Dockerfile
+!deploy/websockets-15.0.1-py3-none-any.whl

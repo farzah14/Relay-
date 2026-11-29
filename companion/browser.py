@@ -1,0 +1,289 @@
+"""Launch the local Relay pairing dashboard in the default browser."""
+
+import base64
+from contextlib import ExitStack
+from datetime import datetime, timedelta, timezone
+from functools import lru_cache
+import ipaddress
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import os
+from pathlib import Path
+import secrets
+import socket
+import ssl
+import sys
+import tempfile
+import threading
+import time
+from urllib.parse import urlencode
+import webbrowser
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+import qrcode
+from qrcode.image.svg import SvgPathFillImage
+
+from internet import InternetConfig, InternetInvitation
+from server import Pairing, PairingServer, Rejected, default_address, private_address
+
+
+ASSETS = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent)) / "web"
+STATIC = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/relay.png": ("relay.png", "image/png"),
+}
+POLICY = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+          "img-src 'self' data:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'")
+
+
+def local_address():
+    try:
+        return default_address()
+    except (ValueError, OSError):
+        try:
+            interfaces = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
+        except OSError:
+            return None
+        for interface in interfaces:
+            try:
+                return private_address(interface[4][0])
+            except ValueError:
+                continue
+    return None
+
+
+def identity(address, directory):
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "Relay Desktop")])
+    now = datetime.now(timezone.utc)
+    certificate = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+                   .public_key(key.public_key()).serial_number(x509.random_serial_number())
+                   .not_valid_before(now - timedelta(minutes=5)).not_valid_after(now + timedelta(days=7))
+                   .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address(address))]), False)
+                   .sign(key, hashes.SHA256()))
+    key_file = Path(directory, "key.pem")
+    cert_file = Path(directory, "certificate.pem")
+    key_file.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                           serialization.NoEncryption()))
+    cert_file.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_cert_chain(cert_file, key_file)
+    return context, certificate.fingerprint(hashes.SHA256()).hex()
+
+
+@lru_cache(maxsize=4)
+def qr_image(address, fingerprint, code):
+    uri = "relay://pair?" + urlencode({"address": address, "fingerprint": fingerprint, "code": code})
+    image = qrcode.make(uri, image_factory=SvgPathFillImage, box_size=5, border=4)
+    return "data:image/svg+xml;base64," + base64.b64encode(image.to_string()).decode("ascii")
+
+
+class Dashboard:
+    def __init__(self, pairing, address, context, fingerprint):
+        self.pairing = pairing
+        self.address = address
+        self.context = context
+        self.fingerprint = fingerprint
+        self.token = secrets.token_urlsafe(32)
+        self.invite = None
+        self.config = None
+        self.lock = threading.Lock()
+        self.stop = threading.Event()
+        self.last_activity = time.monotonic()
+        self.computer = socket.gethostname()
+
+    def state(self):
+        with self.lock:
+            status = self.pairing.snapshot()
+            pending = status["pending"]
+            invite_status, invite_time = self.invite.snapshot() if self.invite else ("idle", 0)
+            live_code = self.address and not (pending or status["connected"] or status["locked"]) and status["seconds"] > 0
+            return {
+                "computer": self.computer, "address": self.address,
+                "computerId": " ".join(self.fingerprint[i:i + 4].upper() for i in range(0, 16, 4)),
+                "code": status["code"] if live_code else None, "seconds": status["seconds"] if live_code else 0,
+                "qr": qr_image(self.address, self.fingerprint, status["code"]) if live_code else None,
+                "pending": dict(zip(("id", "device", "connection"), pending)) if pending else None,
+                "connected": status["connected"], "relay": self.config.origin if self.config else None,
+                "sessionId": status["session_id"], "sharing": status["sharing"],
+                "invite": {"state": invite_status, "seconds": invite_time},
+            }
+
+    def action(self, path, body):
+        with self.lock:
+            pending = self.pairing.snapshot()["pending"]
+            if path == "/api/screen/start":
+                return {"key": self.pairing.start_screen(body.get("sessionId"))}
+            elif path == "/api/screen/stop":
+                self.pairing.stop_screen(body.get("key"))
+            elif path == "/api/screen/frame":
+                self.pairing.publish_screen(body.get("key"), body.get("frame"))
+            elif path in ("/api/approve", "/api/decline"):
+                request_id = body.get("id")
+                if (not pending or not isinstance(request_id, str) or not request_id.isascii()
+                        or not secrets.compare_digest(pending[0], request_id)):
+                    raise Rejected(409, "That pairing request has expired.")
+                self.pairing.decide(pending[0], path == "/api/approve")
+            elif path == "/api/refresh":
+                self.pairing.refresh()
+            elif path == "/api/disconnect":
+                self.pairing.disconnect()
+                if self.invite:
+                    self.invite.close()
+            elif path == "/api/configure":
+                if pending or self.pairing.snapshot()["connected"]:
+                    raise Rejected(409, "Finish or disconnect the current pairing first.")
+                address, token = body.get("address"), body.get("token")
+                if not isinstance(address, str) or not isinstance(token, str):
+                    raise Rejected(400, "Enter the relay address and registration token.")
+                try:
+                    config = InternetConfig(address.strip(), token.strip())
+                except ValueError as error:
+                    raise Rejected(400, str(error)) from error
+                if self.invite:
+                    self.invite.close()
+                self.invite = None
+                self.config = config
+            elif path == "/api/create-invite":
+                if not self.config:
+                    raise Rejected(409, "Add your hosted relay first.")
+                if pending or self.pairing.snapshot()["connected"]:
+                    raise Rejected(409, "Finish or disconnect the current pairing first.")
+                if self.invite:
+                    self.invite.close()
+                self.invite = InternetInvitation(self.config, self.pairing, self.context, self.fingerprint)
+            elif path == "/api/read-invite":
+                if not self.invite or self.invite.snapshot()[0] != "ready" or time.monotonic() >= self.invite.deadline:
+                    raise Rejected(409, "Create a fresh invitation on this page.")
+                return {"invitation": self.invite.invitation}
+            elif path == "/api/cancel-invite":
+                if self.invite:
+                    self.invite.close()
+            elif path == "/api/stop":
+                self.stop.set()
+            else:
+                raise Rejected(404, "This action is unavailable.")
+        return {"ok": True}
+
+    def close(self):
+        if self.invite:
+            self.invite.close()
+        self.pairing.disconnect()
+
+
+class Handler(BaseHTTPRequestHandler):
+    def setup(self):
+        self.request.settimeout(5)
+        super().setup()
+
+    def log_message(self, *_args):
+        pass
+
+    def authorize(self, post=False):
+        if self.headers.get("Host") != self.server.origin.removeprefix("http://"):
+            raise Rejected(421, "Open the dashboard from the Relay Desktop app.")
+        if post and self.headers.get("Origin") != self.server.origin:
+            raise Rejected(403, "This action must come from the Relay dashboard.")
+        if self.path in STATIC and not post:
+            return
+        given = self.headers.get("Authorization", "")
+        if not given.isascii() or not secrets.compare_digest(given, "Bearer " + self.server.dashboard.token):
+            raise Rejected(401, "Reopen Relay Desktop to access pairing.")
+        self.server.dashboard.last_activity = time.monotonic()
+
+    def do_GET(self):
+        try:
+            self.authorize()
+            if self.path in STATIC:
+                name, mime = STATIC[self.path]
+                self.reply(200, (ASSETS / name).read_bytes(), mime)
+            elif self.path == "/api/state":
+                self.json_reply(200, self.server.dashboard.state())
+            else:
+                raise Rejected(404, "This page is unavailable.")
+        except Rejected as error:
+            self.json_reply(error.status, {"error": error.message})
+
+    def do_POST(self):
+        try:
+            self.authorize(post=True)
+            length = self.headers.get("Content-Length", "")
+            limit = 96_000 if self.path == "/api/screen/frame" else 4096
+            if not length.isascii() or not length.isdecimal() or len(length) > 6 or not 0 < int(length) <= limit or self.headers.get_content_type() != "application/json":
+                raise Rejected(400, "Invalid dashboard request.")
+            try:
+                body = json.loads(self.rfile.read(int(length)))
+            except (ValueError, UnicodeError) as error:
+                raise Rejected(400, "Invalid dashboard request.") from error
+            if not isinstance(body, dict):
+                raise Rejected(400, "Invalid dashboard request.")
+            self.json_reply(200, self.server.dashboard.action(self.path, body))
+        except Rejected as error:
+            self.json_reply(error.status, {"error": error.message})
+
+    def json_reply(self, status, value):
+        self.reply(status, json.dumps(value).encode(), "application/json")
+
+    def reply(self, status, body, mime):
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy", POLICY)
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def serve(server, resources):
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.25}, daemon=True)
+    thread.start()
+    resources.callback(server.shutdown)
+
+
+def open_browser(url):
+    # Launch system programs with their library paths, outside the frozen app bundle.
+    custom = os.environ.pop("LD_LIBRARY_PATH", None)
+    original = os.environ.get("LD_LIBRARY_PATH_ORIG")
+    if original:
+        os.environ["LD_LIBRARY_PATH"] = original
+    try:
+        return webbrowser.open(url)
+    finally:
+        os.environ.pop("LD_LIBRARY_PATH", None)
+        if custom:
+            os.environ["LD_LIBRARY_PATH"] = custom
+
+
+def main():
+    with ExitStack() as resources:
+        address = local_address()
+        directory = resources.enter_context(tempfile.TemporaryDirectory(prefix="relay-browser-"))
+        context, fingerprint = identity(address or "127.0.0.1", directory)
+        pairing = Pairing()
+        endpoint = None
+        if address:
+            local = resources.enter_context(PairingServer(address, 0, context, pairing))
+            serve(local, resources)
+            endpoint = f"{address}:{local.server_port}"
+        dashboard = Dashboard(pairing, endpoint, context, fingerprint)
+        resources.callback(dashboard.close)
+        browser = resources.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Handler))
+        browser.dashboard = dashboard
+        browser.origin = f"http://127.0.0.1:{browser.server_port}"
+        serve(browser, resources)
+        url = f"{browser.origin}/#{dashboard.token}"
+        open_browser(url)
+        while not dashboard.stop.wait(1):
+            if time.monotonic() - dashboard.last_activity > 180:
+                break
+
+
+if __name__ == "__main__":
+    main()
