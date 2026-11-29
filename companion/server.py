@@ -60,6 +60,7 @@ class Session:
     screen_frame: bytes = b""
     screen_sequence: int = 0
     screen_time: float = 0
+    screen_live: bool = False
     screen_capture: tuple = None
     screen_bounds: tuple = None
     input_client: bool = False
@@ -233,8 +234,14 @@ class Pairing:
             self._disable_input()
             self.session.screen_key = secrets.token_urlsafe(24)
             self.session.screen_frame = b""
+            self.session.screen_live = False
             self.session.screen_capture = self.session.screen_bounds = None
             return self.session.screen_key
+
+    def screen_codec(self):
+        with self.lock:
+            stream = self.session.stream if self.session else None
+            return stream.codec if stream else "jpeg"
 
     def stop_screen(self, key):
         with self.lock:
@@ -243,7 +250,9 @@ class Pairing:
                 self._disable_input()
                 self.session.screen_key = ""
                 self.session.screen_frame = b""
+                self.session.screen_live = False
                 self.session.screen_capture = self.session.screen_bounds = None
+                self._notify_stream()
 
     def publish_screen(self, key, frame, source=None):
         if not isinstance(frame, str) or len(frame) > 94_000:
@@ -252,8 +261,28 @@ class Pairing:
             data = base64.b64decode(frame, validate=True)
         except (ValueError, binascii.Error) as error:
             raise Rejected(400, "The screen frame is invalid.") from error
-        if not data.startswith(b"\xff\xd8") or not data.endswith(b"\xff\xd9"):
+        return self.publish_screen_binary(key, data, "image/jpeg", source)
+
+    def publish_screen_binary(self, key, data, mime, source=None, frame_size=None, keyframe=False):
+        if not isinstance(data, (bytes, bytearray)):
             raise Rejected(400, "The screen frame is invalid.")
+        data = bytes(data)
+        if mime == "image/jpeg":
+            if len(data) > 70_500:
+                raise Rejected(400, "The screen frame is too large.")
+            if not data.startswith(b"\xff\xd8") or not data.endswith(b"\xff\xd9"):
+                raise Rejected(400, "The screen frame is invalid.")
+        elif mime == "video/h264":
+            if not 0 < len(data) <= 256_000:
+                raise Rejected(400, "The screen frame is too large.")
+            if (not isinstance(frame_size, tuple) or len(frame_size) != 2
+                    or not all(type(size) is int and 0 < size <= 32768 for size in frame_size)):
+                raise Rejected(400, "The screen frame size is invalid.")
+        elif mime == "application/octet-stream":
+            if data:
+                raise Rejected(400, "The screen heartbeat must be empty.")
+        else:
+            raise Rejected(415, "Unsupported screen frame format.")
         capture = None
         if isinstance(source, dict) and source.get("surface") == "monitor":
             width, height = source.get("width"), source.get("height")
@@ -272,19 +301,44 @@ class Pairing:
                         self._fail_input(session.input_grant, str(error))
                 session.screen_capture = capture
                 session.screen_bounds = self._screen_bounds(session)
-            session.screen_frame = data
-            session.screen_sequence += 1
-            session.screen_time = self.clock()
+            now = self.clock()
+            if mime == "image/jpeg":
+                session.screen_frame = data
+                session.screen_sequence += 1
+                session.screen_live = True
+                session.screen_time = now
+            elif mime == "video/h264":
+                session.screen_sequence += 1
+                session.screen_live = True
+                session.screen_time = now
+            elif session.screen_live:
+                session.screen_time = now
             stream = session.stream
+            if stream:
+                if mime == "video/h264":
+                    stream.enqueue_h264(bool(keyframe), frame_size[0], frame_size[1], data)
+                elif mime == "image/jpeg":
+                    stream.notify()
             streaming = bool(stream and stream.foreground)
-            response = {"interval": stream.frame_interval if streaming else 400, "streaming": streaming}
+            response = {
+                "interval": stream.frame_interval if streaming else 400,
+                "streaming": streaming,
+                "codec": stream.codec if stream else "jpeg",
+            }
             if streaming:
                 response["maxFrameBytes"] = stream.frame_byte_limit
+                if stream.codec == "h264":
+                    response["bitrate"] = stream.target_bitrate
+                    response["keyframe"] = stream.consume_keyframe_request()
             return response
+
+    def _notify_stream(self):
+        if self.session and self.session.stream:
+            self.session.stream.notify()
 
     @staticmethod
     def _live_screen(session, now):
-        return bool(session.screen_key and session.screen_frame and now - session.screen_time <= SCREEN_LIFETIME)
+        return bool(session.screen_key and session.screen_live and now - session.screen_time <= SCREEN_LIFETIME)
 
     def screen(self, token, request_scope, after, input_version=None):
         with self.lock:
@@ -388,6 +442,7 @@ class Pairing:
                 raise Rejected(409, "Start screen sharing before enabling controls.")
             if not enable:
                 self._disable_input()
+                self._notify_stream()
                 return
             if not self.input_backend:
                 raise Rejected(409, "This desktop session does not support Relay controls.")
@@ -399,6 +454,7 @@ class Pairing:
                 return
             grant = InputGrant(self.input_backend())
             session.input_grant = grant
+            self._notify_stream()
             threading.Thread(target=self._open_input, args=(session, grant), daemon=True).start()
 
     def _open_input(self, session, grant):
@@ -408,6 +464,7 @@ class Pairing:
             with self.lock:
                 if self.session is session and session.input_grant is grant:
                     self._fail_input(grant, str(error))
+                    self._notify_stream()
                     return
         else:
             with self.lock:
@@ -420,6 +477,7 @@ class Pairing:
                         grant.state = "enabled"
                         grant.message = ""
                         session.screen_bounds = self._screen_bounds(session)
+                    self._notify_stream()
                     return
         grant.close()
 
@@ -429,6 +487,7 @@ class Pairing:
             self.session.input_grant = None
             self.session.screen_bounds = None
             grant.close()
+            self._notify_stream()
 
     @staticmethod
     def _fail_input(grant, message):
@@ -510,7 +569,8 @@ class PairingHandler(BaseHTTPRequestHandler):
         if scheme.lower() != "bearer":
             raise Rejected(401, "Pair with this computer first.")
         pairing = self.server.pairing
-        stream = LiveStream(self.connection, pairing, token, self._stream_scope())
+        codecs = {part.strip().lower() for part in self.headers.get("X-Relay-Codecs", "").split(",") if part.strip()}
+        stream = LiveStream(self.connection, pairing, token, self._stream_scope(), supports_h264="h264" in codecs)
         pairing.open_stream(stream)
         try:
             self.protocol_version = "HTTP/1.1"

@@ -29,14 +29,17 @@ import javax.net.ssl.SSLSocket;
 final class LiveStream implements AutoCloseable {
     private static final String UPGRADE = "relay-stream/1";
     private static final int MAX_JPEG = 70_500;
+    private static final int MAX_H264 = 256_000;
     private static final int VIDEO_CHUNK = 4096;
+    private static final int H264_CHUNK = 16_384;
     private static final int MAX_STATUS = 8192;
     private static final int MAX_INPUT = 6144;
     static final int INPUT_WINDOW = 4;
 
     interface Listener {
         void status(JSONObject status);
-        void frame(byte[] jpeg);
+        void frame(byte[] jpeg, Runnable ack);
+        void h264(boolean keyframe, int width, int height, byte[] annexB, Runnable ack);
         void ended(Exception failure);
     }
 
@@ -52,8 +55,10 @@ final class LiveStream implements AutoCloseable {
 
     static LiveStream upgrade(SSLSocket socket, InputStream input, String authority, String token) throws IOException {
         OutputStream output = socket.getOutputStream();
+        String codecs = VideoDecoder.isAvailable() ? "h264,jpeg" : "jpeg";
         String request = "POST /session/stream HTTP/1.1\r\nHost: " + authority + "\r\n"
                 + "Connection: Upgrade\r\nUpgrade: " + UPGRADE + "\r\n"
+                + "X-Relay-Codecs: " + codecs + "\r\n"
                 + "Authorization: Bearer " + token + "\r\nContent-Length: 0\r\n\r\n";
         output.write(request.getBytes(StandardCharsets.US_ASCII));
         output.flush();
@@ -108,6 +113,21 @@ final class LiveStream implements AutoCloseable {
         });
     }
 
+    void requestKeyframe() {
+        enqueue(() -> write('R', new byte[0]));
+    }
+
+    void fallbackToJpeg() {
+        enqueue(() -> write('C', new byte[] {0}));
+    }
+
+    private Runnable ackOnce() {
+        AtomicBoolean sent = new AtomicBoolean();
+        return () -> {
+            if (sent.compareAndSet(false, true)) enqueue(() -> write('F', new byte[0]));
+        };
+    }
+
     void input(String key, JSONArray actions, Consumer<JSONObject> reply) {
         Map<String, Object> body = new HashMap<>();
         body.put("key", key);
@@ -147,7 +167,9 @@ final class LiveStream implements AutoCloseable {
 
     private void read() {
         byte[] jpeg = new byte[MAX_JPEG];
+        byte[] h264 = null;
         int jpegLength = 0;
+        int h264Length = 0;
         boolean sharing = false;
         try {
             while (!closed.get()) {
@@ -155,18 +177,38 @@ final class LiveStream implements AutoCloseable {
                 int length = input.readInt();
                 lastReceived = SystemClock.elapsedRealtime();
                 if (kind == 'P' && length == 0) continue;
-                boolean video = kind == 'F' || kind == 'V';
-                int limit = video ? VIDEO_CHUNK : (kind == 'S' || kind == 'A') ? MAX_STATUS : 0;
+                boolean jpegPacket = kind == 'F' || kind == 'V';
+                boolean h264Packet = kind == 'H' || kind == 'E';
+                int limit = jpegPacket ? VIDEO_CHUNK : h264Packet ? H264_CHUNK
+                        : (kind == 'S' || kind == 'A') ? MAX_STATUS : 0;
                 if (length < 1 || length > limit) throw new IOException("Invalid live message.");
-                if (video) {
+                if (jpegPacket) {
                     if (jpegLength + length > MAX_JPEG) throw new IOException("The live frame was too large.");
                     input.readFully(jpeg, jpegLength, length);
                     lastReceived = SystemClock.elapsedRealtime();
                     jpegLength += length;
                     if (kind == 'F') {
-                        enqueue(() -> write('F', new byte[0]));
-                        if (sharing) listener.frame(Arrays.copyOf(jpeg, jpegLength));
+                        if (sharing) listener.frame(Arrays.copyOf(jpeg, jpegLength), ackOnce());
+                        else enqueue(() -> write('F', new byte[0]));
                         jpegLength = 0;
+                    }
+                } else if (h264Packet) {
+                    if (h264 == null) h264 = new byte[MAX_H264];
+                    if (h264Length + length > MAX_H264) throw new IOException("The H.264 frame was too large.");
+                    input.readFully(h264, h264Length, length);
+                    lastReceived = SystemClock.elapsedRealtime();
+                    h264Length += length;
+                    if (kind == 'E') {
+                        if (sharing && h264Length > 5) {
+                            boolean keyframe = (h264[0] & 1) != 0;
+                            int width = ((h264[1] & 0xff) << 8) | (h264[2] & 0xff);
+                            int height = ((h264[3] & 0xff) << 8) | (h264[4] & 0xff);
+                            listener.h264(keyframe, width, height,
+                                    Arrays.copyOfRange(h264, 5, h264Length), ackOnce());
+                        } else {
+                            enqueue(() -> write('F', new byte[0]));
+                        }
+                        h264Length = 0;
                     }
                 } else {
                     byte[] payload = new byte[length];
@@ -175,7 +217,10 @@ final class LiveStream implements AutoCloseable {
                     JSONObject value = new JSONObject(new String(payload, StandardCharsets.UTF_8));
                     if (kind == 'S') {
                         sharing = value.optBoolean("sharing");
-                        if (!sharing) jpegLength = 0;
+                        if (!sharing) {
+                            jpegLength = 0;
+                            h264Length = 0;
+                        }
                         listener.status(value);
                     } else {
                         Consumer<JSONObject> reply;

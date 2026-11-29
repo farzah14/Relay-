@@ -149,6 +149,12 @@ class InternetInvitation:
         url = f"{self.config.origin}/v1/host/{self.room}"
         async with connect(url, additional_headers=headers, proxy=None, compression=None, max_size=FRAME_SIZE,
                            max_queue=4, open_timeout=8, close_timeout=2) as websocket:
+            sock = websocket.transport.get_extra_info("socket") if websocket.transport else None
+            if sock is not None:
+                try:
+                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                except OSError:
+                    pass
             if await asyncio.wait_for(websocket.recv(), 8) != "ready":
                 raise ValueError("The relay did not register the invitation.")
             self.state = "ready"
@@ -169,6 +175,12 @@ class InternetInvitation:
 
     async def _forward(self, websocket, local_port):
         local_read, local_write = await asyncio.open_connection("127.0.0.1", local_port, family=socket.AF_INET)
+        local_sock = local_write.get_extra_info("socket")
+        if local_sock is not None:
+            try:
+                local_sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
 
         async def to_companion():
             async for data in websocket:

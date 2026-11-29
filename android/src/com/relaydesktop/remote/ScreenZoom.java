@@ -2,39 +2,65 @@ package com.relaydesktop.remote;
 
 import android.graphics.Matrix;
 import android.graphics.RectF;
-import android.graphics.drawable.Drawable;
 import android.view.MotionEvent;
+import android.view.TextureView;
 import android.view.View;
 import android.view.ViewConfiguration;
-import android.widget.ImageView;
 
-/** Keeps zoom centered on the shared image even when Relay changes its JPEG size. */
+/** Keeps zoom centered on the shared image across JPEG and H.264 renderers. */
 final class ScreenZoom implements View.OnTouchListener {
-    private final ImageView screen;
+    private final View container;
+    private final ScreenView jpegView;
+    private final TextureView videoView;
     private final View.OnTouchListener pointer;
     private final Runnable cancelPointer;
     private final int touchSlop;
     private final Matrix matrix = new Matrix();
     private final RectF bounds = new RectF();
+    private int frameWidth;
+    private int frameHeight;
+    private boolean videoActive;
     private float zoom = 1;
     private float centerX = .5f, centerY = .5f;
     private boolean multiTouch, pointerActive;
     private float downX, downY;
     private float lastSpan, lastFocusX, lastFocusY;
 
-    ScreenZoom(ImageView screen, View.OnTouchListener pointer, Runnable cancelPointer) {
-        this.screen = screen;
+    ScreenZoom(View container, ScreenView jpegView, TextureView videoView,
+               View.OnTouchListener pointer, Runnable cancelPointer) {
+        this.container = container;
+        this.jpegView = jpegView;
+        this.videoView = videoView;
         this.pointer = pointer;
         this.cancelPointer = cancelPointer;
-        touchSlop = ViewConfiguration.get(screen.getContext()).getScaledTouchSlop();
-        screen.setScaleType(ImageView.ScaleType.MATRIX);
-        screen.setOnTouchListener(this);
-        screen.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
+        touchSlop = ViewConfiguration.get(container.getContext()).getScaledTouchSlop();
+        container.setOnTouchListener(this);
+        container.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
                 update());
+    }
+
+    void setFrameSize(int width, int height, boolean video) {
+        frameWidth = width;
+        frameHeight = height;
+        videoActive = video;
+        update();
+    }
+
+    boolean copyBounds(RectF out) {
+        if (bounds.isEmpty()) {
+            out.setEmpty();
+            return false;
+        }
+        out.set(bounds);
+        out.offset(container.getPaddingLeft(), container.getPaddingTop());
+        return true;
     }
 
     void reset() {
         resetGesture();
+        frameWidth = 0;
+        frameHeight = 0;
+        videoActive = false;
         zoom = 1;
         centerX = centerY = .5f;
         update();
@@ -47,36 +73,40 @@ final class ScreenZoom implements View.OnTouchListener {
     }
 
     private int viewportWidth() {
-        return screen.getWidth() - screen.getPaddingLeft() - screen.getPaddingRight();
+        return container.getWidth() - container.getPaddingLeft() - container.getPaddingRight();
     }
 
     private int viewportHeight() {
-        return screen.getHeight() - screen.getPaddingTop() - screen.getPaddingBottom();
+        return container.getHeight() - container.getPaddingTop() - container.getPaddingBottom();
     }
 
     private float fitScale() {
-        Drawable image = screen.getDrawable();
-        if (image == null || image.getIntrinsicWidth() < 1 || image.getIntrinsicHeight() < 1
-                || viewportWidth() < 1 || viewportHeight() < 1) return 0;
-        return Math.min(viewportWidth() / (float) image.getIntrinsicWidth(),
-                viewportHeight() / (float) image.getIntrinsicHeight());
+        if (frameWidth < 1 || frameHeight < 1 || viewportWidth() < 1 || viewportHeight() < 1) return 0;
+        return Math.min(viewportWidth() / (float) frameWidth, viewportHeight() / (float) frameHeight);
     }
 
     void update() {
         float scale = fitScale() * zoom;
-        if (scale == 0) {
+        int vw = viewportWidth();
+        int vh = viewportHeight();
+        if (scale == 0 || vw < 1 || vh < 1) {
             bounds.setEmpty();
             return;
         }
-        Drawable image = screen.getDrawable();
-        float width = image.getIntrinsicWidth() * scale;
-        float height = image.getIntrinsicHeight() * scale;
-        float left = offset(width, viewportWidth(), centerX);
-        float top = offset(height, viewportHeight(), centerY);
+        float width = frameWidth * scale;
+        float height = frameHeight * scale;
+        float left = offset(width, vw, centerX);
+        float top = offset(height, vh, centerY);
         bounds.set(left, top, left + width, top + height);
-        matrix.setScale(scale, scale);
-        matrix.postTranslate(left, top);
-        screen.setImageMatrix(matrix);
+        if (videoActive) {
+            matrix.setScale(width / vw, height / vh);
+            matrix.postTranslate(left, top);
+            videoView.setTransform(matrix);
+        } else {
+            matrix.setScale(scale, scale);
+            matrix.postTranslate(left, top);
+            jpegView.setFrameMatrix(matrix);
+        }
     }
 
     private static float offset(float image, int viewport, float center) {
@@ -85,8 +115,8 @@ final class ScreenZoom implements View.OnTouchListener {
     }
 
     private void pinch(MotionEvent event) {
-        float focusX = (event.getX(0) + event.getX(1)) / 2f - screen.getPaddingLeft();
-        float focusY = (event.getY(0) + event.getY(1)) / 2f - screen.getPaddingTop();
+        float focusX = (event.getX(0) + event.getX(1)) / 2f - container.getPaddingLeft();
+        float focusY = (event.getY(0) + event.getY(1)) / 2f - container.getPaddingTop();
         float span = (float) Math.hypot(event.getX(1) - event.getX(0), event.getY(1) - event.getY(0));
         if (lastSpan > 0 && span > 0 && !bounds.isEmpty()) {
             float next = Math.max(1, Math.min(4, zoom * span / lastSpan));

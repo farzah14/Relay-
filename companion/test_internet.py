@@ -1,5 +1,9 @@
 import asyncio
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
+import json
 import secrets
+import threading
 import time
 import unittest
 
@@ -7,6 +11,7 @@ from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
+from browser import Dashboard, Handler as DashboardHandler
 from internet import InternetApproval
 from relay_service import Relay
 from server import Pairing, Rejected
@@ -86,6 +91,50 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await asyncio.wait_for(phone.recv(), 2), b"desktop tunnel bytes")
                 await host.close()
                 await asyncio.wait_for(phone.wait_closed(), 2)
+
+
+class DashboardKeepAliveTests(unittest.TestCase):
+    def test_browser_http11_keepalive_and_binary_frame_upload(self):
+        pairing = Pairing()
+        dashboard = Dashboard(pairing, "127.0.0.1:8765", None, "0" * 64)
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), DashboardHandler)
+        httpd.dashboard = dashboard
+        httpd.origin = f"http://127.0.0.1:{httpd.server_port}"
+        thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+
+        request_id = pairing.request(pairing.snapshot()["code"], "Phone", "127.0.0.1")
+        pairing.decide(request_id, True)
+        share = pairing.start_screen(request_id)
+
+        client = HTTPConnection("127.0.0.1", httpd.server_port, timeout=2)
+        self.addCleanup(client.close)
+        headers = {
+            "Host": f"127.0.0.1:{httpd.server_port}",
+            "Origin": httpd.origin,
+            "Authorization": f"Bearer {dashboard.token}",
+            "X-Relay-Key": share,
+        }
+        client.request("POST", "/api/screen/frame", body=b"\xff\xd8jpeg\xff\xd9", headers={
+            **headers,
+            "Content-Type": "image/jpeg",
+        })
+        resp1 = client.getresponse()
+        body1 = json.loads(resp1.read())
+        self.assertEqual(resp1.status, 200)
+        self.assertEqual(body1["codec"], "jpeg")
+        sock1 = client.sock
+
+        client.request("POST", "/api/screen/frame", body=b"", headers={
+            **headers,
+            "Content-Type": "application/octet-stream",
+        })
+        resp2 = client.getresponse()
+        self.assertEqual(resp2.status, 200)
+        resp2.read()
+        self.assertIs(client.sock, sock1)
 
 
 if __name__ == "__main__":

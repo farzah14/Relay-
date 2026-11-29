@@ -11,6 +11,7 @@ import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.Shader;
+import android.graphics.SurfaceTexture;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -23,6 +24,8 @@ import android.text.InputType;
 import android.util.Base64;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.Surface;
+import android.view.TextureView;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
@@ -95,11 +98,14 @@ public final class MainActivity extends Activity {
         boolean screenSupported = true;
         long nextFrame;
         int streamInputs;
-        ImageView screen;
+        ScreenView screen;
+        TextureView videoScreen;
         TextView screenStatus;
         InputPanel controls;
         RemoteLayout remote;
         FrameDecoder frames;
+        VideoDecoder video;
+        boolean h264Active;
         volatile LiveStream stream;
 
         Attempt(PairClient client, boolean internet) {
@@ -122,8 +128,10 @@ public final class MainActivity extends Activity {
     public void onStart() {
         super.onStart();
         visible = true;
-        if (attempt != null && attempt.stream != null) attempt.stream.setForeground(true);
-        else schedule(0);
+        if (attempt != null && attempt.stream != null) {
+            attempt.stream.setForeground(true);
+            if (attempt.h264Active) attempt.stream.requestKeyframe();
+        } else schedule(0);
     }
 
     @Override
@@ -133,6 +141,7 @@ public final class MainActivity extends Activity {
         Attempt active = attempt;
         if (active != null && active.controls != null) {
             if (active.stream != null) active.stream.setForeground(false);
+            if (active.video != null) active.video.clear();
             active.controls.pause();
         }
         super.onStop();
@@ -295,10 +304,54 @@ public final class MainActivity extends Activity {
         active.remote = new RemoteLayout(active, computer);
         active.frames = new FrameDecoder(decoder, ui, bitmap -> {
             if (attempt == active && !ending && active.remote.sharing) {
-                active.screen.setImageBitmap(bitmap);
+                active.h264Active = false;
+                active.videoScreen.setVisibility(View.INVISIBLE);
+                active.screen.setFrame(bitmap);
                 active.screen.setVisibility(View.VISIBLE);
-                active.remote.zoom.update();
+                active.remote.zoom.setFrameSize(bitmap.getWidth(), bitmap.getHeight(), false);
+            } else {
+                active.frames.recycle(bitmap);
             }
+        });
+        active.screen.setRecycler(active.frames::recycle);
+        active.video = new VideoDecoder(ui, new VideoDecoder.Listener() {
+            @Override public void onVideoSize(int width, int height) {
+                if (attempt == active && !ending && active.remote.sharing) {
+                    active.h264Active = true;
+                    active.screen.setVisibility(View.GONE);
+                    active.videoScreen.setVisibility(View.VISIBLE);
+                    active.remote.zoom.setFrameSize(width, height, true);
+                }
+            }
+
+            @Override public void onNeedKeyframe() {
+                if (active.stream != null) active.stream.requestKeyframe();
+            }
+
+            @Override public void onFailure() {
+                if (active.stream != null) active.stream.fallbackToJpeg();
+            }
+        });
+        active.videoScreen.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+            private Surface surface;
+
+            @Override public void onSurfaceTextureAvailable(SurfaceTexture st, int width, int height) {
+                surface = new Surface(st);
+                active.video.setSurface(surface);
+            }
+
+            @Override public void onSurfaceTextureSizeChanged(SurfaceTexture st, int width, int height) { }
+
+            @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture st) {
+                active.video.setSurface(null);
+                if (surface != null) {
+                    surface.release();
+                    surface = null;
+                }
+                return true;
+            }
+
+            @Override public void onSurfaceTextureUpdated(SurfaceTexture st) { }
         });
         setContentView(active.remote.root);
     }
@@ -321,12 +374,15 @@ public final class MainActivity extends Activity {
     }
 
     private void showFrame(Attempt active, JSONObject reply) {
-        if (!reply.optBoolean("sharing")) active.frames.clear();
+        if (!reply.optBoolean("sharing")) {
+            active.frames.clear();
+            if (active.video != null) active.video.clear();
+        }
         showStatus(active, reply);
         String frame = reply.optString("frame");
         if (!frame.isEmpty()) {
             active.frameSequence = reply.optInt("sequence");
-            active.frames.offer(() -> Base64.decode(frame, Base64.DEFAULT));
+            active.frames.offer(() -> Base64.decode(frame, Base64.DEFAULT), () -> { });
         }
     }
 
@@ -334,8 +390,11 @@ public final class MainActivity extends Activity {
         active.remote.sharing = reply.optBoolean("sharing");
         active.controls.update(reply.optJSONObject("input"), active.remote.sharing);
         if (!reply.optBoolean("sharing")) {
+            active.h264Active = false;
+            active.videoScreen.setVisibility(View.INVISIBLE);
             active.screen.setVisibility(View.GONE);
-            active.screen.setImageDrawable(null);
+            active.screen.setFrame(null);
+            if (active.video != null) active.video.clear();
             active.remote.zoom.reset();
             active.frameSequence = 0;
             active.screenStatus.setVisibility(View.VISIBLE);
@@ -448,14 +507,21 @@ public final class MainActivity extends Activity {
                     active.busy = false;
                     stream.start(new LiveStream.Listener() {
                         @Override public void status(JSONObject status) {
-                            if (!status.optBoolean("sharing")) active.frames.clear();
+                            if (!status.optBoolean("sharing")) {
+                                active.frames.clear();
+                                if (active.video != null) active.video.clear();
+                            }
                             ui.post(() -> {
                                 if (attempt == active && !ending) showStatus(active, status);
                             });
                         }
 
-                        @Override public void frame(byte[] jpeg) {
-                            active.frames.offer(() -> jpeg);
+                        @Override public void frame(byte[] jpeg, Runnable ack) {
+                            active.frames.offer(() -> jpeg, ack);
+                        }
+
+                        @Override public void h264(boolean keyframe, int width, int height, byte[] annexB, Runnable ack) {
+                            active.video.offer(keyframe, width, height, annexB, ack);
                         }
 
                         @Override public void ended(Exception failure) {
@@ -532,6 +598,7 @@ public final class MainActivity extends Activity {
         if (active != null) {
             if (active.controls != null) active.controls.clear();
             if (active.frames != null) active.frames.clear();
+            if (active.video != null) active.video.close();
             String token = active.token;
             network.execute(() -> {
                 try {
@@ -787,10 +854,14 @@ public final class MainActivity extends Activity {
             root.setBackgroundColor(BACKGROUND);
             root.setFocusableInTouchMode(true);
             media.setBackgroundColor(0xff101012);
-            active.screen = new ImageView(MainActivity.this);
-            active.screen.setContentDescription("Live screen from your computer");
+            active.videoScreen = new TextureView(MainActivity.this);
+            active.videoScreen.setVisibility(View.INVISIBLE);
+            media.addView(active.videoScreen, new FrameLayout.LayoutParams(-1, -1));
+            active.screen = new ScreenView(MainActivity.this);
             active.screen.setVisibility(View.GONE);
-            active.screen.setOnClickListener(view -> {
+            media.addView(active.screen, new FrameLayout.LayoutParams(-1, -1));
+            media.setContentDescription("Live screen from your computer");
+            media.setOnClickListener(view -> {
                 if (fullscreen) {
                     if (panel != NONE) selectPanel(NONE);
                     else {
@@ -799,8 +870,7 @@ public final class MainActivity extends Activity {
                     }
                 }
             });
-            active.screen.setClickable(false);
-            media.addView(active.screen, new FrameLayout.LayoutParams(-1, -1));
+            media.setClickable(false);
             active.screenStatus = text("On your laptop, click Share screen in Relay Desktop.", 15, WHITE, false);
             active.screenStatus.setGravity(Gravity.CENTER);
             active.screenStatus.setPadding(dp(24), dp(12), dp(24), dp(12));
@@ -846,7 +916,7 @@ public final class MainActivity extends Activity {
 
             active.controls = new InputPanel(active);
             screenPointer = new ScreenPointer(this);
-            zoom = new ScreenZoom(active.screen, (view, event) -> screenPointer.touch(event),
+            zoom = new ScreenZoom(media, active.screen, active.videoScreen, (view, event) -> screenPointer.touch(event),
                     () -> screenPointer.finish(false));
             sheet.setBackgroundColor(CARD);
             sheet.setFillViewport(false);
@@ -976,7 +1046,7 @@ public final class MainActivity extends Activity {
             chrome = !enabled || panel != NONE || !sharing;
             setIcon(expand, enabled ? R.drawable.fullscreen_exit : R.drawable.fullscreen,
                     enabled ? R.string.fullscreen_exit : R.string.fullscreen);
-            active.screen.setClickable(enabled);
+            media.setClickable(enabled);
             applySystemBars(fullscreen);
             attachChrome();
             root.requestApplyInsets();
@@ -1021,7 +1091,7 @@ public final class MainActivity extends Activity {
                 selectPanel(NONE);
             }
             if (!sharing && fullscreen) setFullscreen(false);
-            active.screen.setContentDescription(fullscreen && active.controls.canPoint
+            media.setContentDescription(fullscreen && active.controls.canPoint
                     ? "Live screen with pointer control" : "Live screen from your computer");
             String message = !sharing ? "Paired" : active.controls.key.isEmpty()
                     ? active.controls.status
@@ -1050,15 +1120,11 @@ public final class MainActivity extends Activity {
 
         boolean touch(MotionEvent event) {
             InputPanel controls = remote.active.controls;
-            ImageView screen = remote.active.screen;
             if (!remote.fullscreen || remote.panel != RemoteLayout.NONE || !controls.canPoint
-                    || screen.getDrawable() == null) {
+                    || !remote.zoom.copyBounds(image)) {
                 finish(false);
                 return false;
             }
-            image.set(screen.getDrawable().getBounds());
-            screen.getImageMatrix().mapRect(image);
-            image.offset(screen.getPaddingLeft(), screen.getPaddingTop());
 
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:

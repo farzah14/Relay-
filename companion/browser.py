@@ -35,6 +35,7 @@ STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/frame-worker.js": ("frame-worker.js", "text/javascript; charset=utf-8"),
     "/relay.png": ("relay.png", "image/png"),
 }
 POLICY = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
@@ -120,7 +121,10 @@ class Dashboard:
         with self.lock:
             pending = self.pairing.snapshot()["pending"]
             if path == "/api/screen/start":
-                return {"key": self.pairing.start_screen(body.get("sessionId"))}
+                return {
+                    "key": self.pairing.start_screen(body.get("sessionId")),
+                    "codec": self.pairing.screen_codec(),
+                }
             elif path == "/api/screen/stop":
                 self.pairing.stop_screen(body.get("key"))
             elif path == "/api/screen/frame":
@@ -181,10 +185,26 @@ class Dashboard:
         self.pairing.disconnect()
 
 
+def _pos_int(value):
+    if value and value.isascii() and value.isdecimal() and len(value) <= 5:
+        parsed = int(value)
+        if parsed > 0:
+            return parsed
+    return None
+
+
 class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
     def setup(self):
-        self.request.settimeout(5)
+        self.request.settimeout(15)
         super().setup()
+
+    def handle(self):
+        try:
+            super().handle()
+        except (TimeoutError, OSError):
+            self.close_connection = True
 
     def log_message(self, *_args):
         pass
@@ -218,8 +238,30 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.authorize(post=True)
             length = self.headers.get("Content-Length", "")
-            limit = 96_000 if self.path == "/api/screen/frame" else 4096
-            if not length.isascii() or not length.isdecimal() or len(length) > 6 or not 0 < int(length) <= limit or self.headers.get_content_type() != "application/json":
+            content_type = self.headers.get_content_type()
+            is_frame = self.path == "/api/screen/frame"
+            if is_frame and content_type in ("image/jpeg", "video/h264", "application/octet-stream"):
+                if not length.isascii() or not length.isdecimal() or len(length) > 6 or int(length) > 262_144:
+                    raise Rejected(400, "Invalid dashboard request.")
+                size = int(length)
+                data = self.rfile.read(size) if size else b""
+                if len(data) != size:
+                    raise Rejected(400, "Invalid dashboard request.")
+                surface = self.headers.get("X-Relay-Surface", "")
+                width = _pos_int(self.headers.get("X-Relay-Width"))
+                height = _pos_int(self.headers.get("X-Relay-Height"))
+                source = {"surface": surface, "width": width, "height": height} if surface else None
+                fw = _pos_int(self.headers.get("X-Relay-Frame-Width"))
+                fh = _pos_int(self.headers.get("X-Relay-Frame-Height"))
+                frame_size = (fw, fh) if fw and fh else None
+                keyframe = self.headers.get("X-Relay-Keyframe") == "1"
+                result = self.server.dashboard.pairing.publish_screen_binary(
+                    self.headers.get("X-Relay-Key", ""), data, content_type, source, frame_size, keyframe,
+                )
+                self.json_reply(200, result)
+                return
+            limit = 96_000 if is_frame else 4096
+            if not length.isascii() or not length.isdecimal() or len(length) > 6 or not 0 < int(length) <= limit or content_type != "application/json":
                 raise Rejected(400, "Invalid dashboard request.")
             try:
                 body = json.loads(self.rfile.read(int(length)))
@@ -227,7 +269,13 @@ class Handler(BaseHTTPRequestHandler):
                 raise Rejected(400, "Invalid dashboard request.") from error
             if not isinstance(body, dict):
                 raise Rejected(400, "Invalid dashboard request.")
-            self.json_reply(200, self.server.dashboard.action(self.path, body))
+            if is_frame:
+                result = self.server.dashboard.pairing.publish_screen(
+                    body.get("key"), body.get("frame"), body.get("source"),
+                )
+            else:
+                result = self.server.dashboard.action(self.path, body)
+            self.json_reply(200, result)
         except Rejected as error:
             self.json_reply(error.status, {"error": error.message})
 

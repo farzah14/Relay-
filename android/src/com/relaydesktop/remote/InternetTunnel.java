@@ -133,6 +133,8 @@ final class InternetTunnel implements AutoCloseable {
             });
             try {
                 relay.connect();
+                Socket relaySocket = relay.getSocket();
+                if (relaySocket != null) relaySocket.setTcpNoDelay(true);
             } catch (WebSocketException error) {
                 throw new IOException("The invitation is unavailable or the relay could not be reached.", error);
             }
@@ -148,7 +150,7 @@ final class InternetTunnel implements AutoCloseable {
                     .filter(protocol -> protocol.equals("TLSv1.2") || protocol.equals("TLSv1.3"))
                     .toArray(String[]::new));
             companion.startHandshake();
-            input = new BufferedInputStream(companion.getInputStream());
+            input = new BufferedInputStream(companion.getInputStream(), 32768);
         } catch (Exception error) {
             close();
             raw.close();

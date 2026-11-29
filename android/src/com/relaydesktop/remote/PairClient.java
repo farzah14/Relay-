@@ -188,7 +188,7 @@ final class PairClient implements AutoCloseable {
             socket.setSSLParameters(parameters);
             socket.setSoTimeout(4000);
             socket.startHandshake();
-            return LiveStream.upgrade(socket, new BufferedInputStream(socket.getInputStream()), details.address, token);
+            return LiveStream.upgrade(socket, new BufferedInputStream(socket.getInputStream(), 32768), details.address, token);
         } catch (IOException failure) {
             try {
                 raw.close();

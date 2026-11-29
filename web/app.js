@@ -240,96 +240,326 @@ function stopShare(message = "Choose a screen or window to view on your phone.")
   share = undefined;
   current.stopFrames?.();
   current.stream.getTracks().forEach(track => track.stop());
-  current.video.srcObject = null;
+  if (current.video) {
+    current.video.srcObject = null;
+    current.video.remove();
+  }
   request("screen/stop", { key: current.key }).catch(() => {});
   screenControls(message);
 }
 
-function sendFrames(current) {
-  const { video } = current;
-  const canvas = document.createElement("canvas");
-  const context = canvas.getContext("2d");
-  const frameCallbacks = typeof video.requestVideoFrameCallback === "function";
-  let interval = 400;
-  let uploadLimit = 32000;
-  let startedAt = -Infinity;
-  let mediaTime = -1;
-  let uploading = false;
-  let callback;
-  let timer;
+let cachedH264Codec;
+async function detectH264Codec() {
+  if (cachedH264Codec !== undefined) return cachedH264Codec;
+  if (typeof VideoEncoder !== "function") return (cachedH264Codec = null);
+  for (const codec of ["avc1.42001f", "avc1.42E01F"]) {
+    try {
+      const check = await VideoEncoder.isConfigSupported({
+        codec, width: 1280, height: 720, bitrate: 1_200_000, framerate: 30,
+        latencyMode: "realtime", avc: { format: "annexb" },
+      });
+      if (check.supported) return (cachedH264Codec = codec);
+    } catch {}
+  }
+  return (cachedH264Codec = null);
+}
 
-  async function encode(scale, quality) {
-    const width = Math.max(1, Math.round(video.videoWidth * scale));
-    const height = Math.max(1, Math.round(video.videoHeight * scale));
-    if (canvas.width !== width) canvas.width = width;
-    if (canvas.height !== height) canvas.height = height;
-    context.drawImage(video, 0, 0, width, height);
-    return new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", quality));
+function sendFrames(current, initialCodec, h264Codec) {
+  const track = current.stream.getVideoTracks()[0];
+  const { video } = current;
+  const useProcessor = typeof MediaStreamTrackProcessor === "function";
+  const canvas = typeof OffscreenCanvas === "function" ? new OffscreenCanvas(1, 1) : document.createElement("canvas");
+  const context = canvas.getContext("2d", { alpha: false, desynchronized: true });
+  const TIERS = [960, 800, 640, 480];
+
+  let activeCodec = initialCodec === "h264" && h264Codec ? "h264" : "jpeg";
+  let interval = activeCodec === "h264" ? 33 : 50;
+  let uploadLimit = 32000;
+  let targetBitrate = 1_200_000;
+  let forceKeyframe = true;
+  let lastUploadAt = 0;
+  let lastLeaseAt = performance.now();
+  let busy = false;
+  let stopped = false;
+
+  let encoder = null;
+  let encW = 0;
+  let encH = 0;
+  let encBitrate = 0;
+  let framesSinceKey = 0;
+  let h264Outbox = [];
+  let drainingH264 = false;
+
+  let reader = null;
+  let latestFrame = null;
+  let worker = null;
+  let fallbackTimer = null;
+  let lastJpegQuality = 0.56;
+  let hasNewVideoFrame = true;
+  let videoCallback;
+
+  async function uploadBinary(mime, body, extra = {}) {
+    const settings = track.getSettings();
+    const headers = {
+      Authorization: "Bearer " + authorization,
+      "Content-Type": mime,
+      "X-Relay-Key": current.key,
+      ...extra,
+    };
+    if (settings.displaySurface) headers["X-Relay-Surface"] = settings.displaySurface;
+    if (settings.width) headers["X-Relay-Width"] = String(settings.width);
+    if (settings.height) headers["X-Relay-Height"] = String(settings.height);
+    const response = await fetch("/api/screen/frame", { method: "POST", headers, body });
+    const value = await response.json();
+    if (!response.ok) throw new Error(value.error || "Relay could not finish this action.");
+    lastLeaseAt = performance.now();
+    return value;
   }
 
-  async function upload() {
-    if (share !== current || uploading || !video.videoWidth || !video.videoHeight) return;
-    uploading = true;
-    startedAt = performance.now();
-    mediaTime = video.currentTime;
-    const source = {
-      surface: current.stream.getVideoTracks()[0].getSettings().displaySurface,
-      width: video.videoWidth, height: video.videoHeight,
-    };
+  function applyFeedback(response) {
+    interval = Math.max(33, Math.min(400, response.interval || 50));
+    if (Number.isFinite(response.maxFrameBytes)) {
+      uploadLimit = Math.max(8000, Math.min(70500, response.maxFrameBytes));
+    }
+    if (Number.isFinite(response.bitrate)) {
+      targetBitrate = Math.max(350_000, Math.min(2_500_000, response.bitrate));
+    }
+    if (response.keyframe) forceKeyframe = true;
+    if (response.codec === "jpeg" && activeCodec !== "jpeg") {
+      activeCodec = "jpeg";
+      closeEncoder();
+    }
+  }
+
+  function closeEncoder() {
+    if (encoder) {
+      try { encoder.close(); } catch {}
+      encoder = null;
+    }
+    h264Outbox = [];
+    encW = encH = encBitrate = 0;
+  }
+
+  async function drainH264() {
+    if (drainingH264 || stopped || share !== current) return;
+    drainingH264 = true;
     try {
-      const scale = Math.min(1, 960 / Math.max(video.videoWidth, video.videoHeight))
-        * Math.min(1, Math.sqrt(uploadLimit / 32000));
-      const quality = interval > 100 ? 0.47 : 0.58;
-      let jpeg = await encode(scale, quality);
-      if (jpeg && jpeg.size > uploadLimit) {
-        const maximum = jpeg.size > 70500 ? 0.6 : 0.85;
-        const reduction = Math.max(0.3, Math.min(maximum, 0.85 * Math.sqrt(uploadLimit / jpeg.size)));
-        jpeg = await encode(scale * reduction, 0.42);
-      }
-      if (share === current && jpeg && jpeg.size <= 70500) {
-        const bytes = new Uint8Array(await jpeg.arrayBuffer());
-        // The dashboard keeps the existing JPEG upload API for older phones.
-        let raw = "";
-        for (let offset = 0; offset < bytes.length; offset += 8192) {
-          raw += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
-        }
-        if (share === current) {
-          const response = await request("screen/frame", { key: current.key, frame: btoa(raw), source });
-          interval = Math.max(50, Math.min(400, response.interval || 400));
-          if (Number.isFinite(response.maxFrameBytes)) {
-            uploadLimit = Math.max(8000, Math.min(70500, response.maxFrameBytes));
-          } else if (response.streaming && interval > 105) uploadLimit = Math.max(26000, uploadLimit - 5000);
-          else if (interval < 75) uploadLimit = Math.min(70500, uploadLimit + 2000);
-        }
+      while (!stopped && share === current && h264Outbox.length > 0) {
+        const item = h264Outbox.shift();
+        const response = await uploadBinary("video/h264", item.bytes, {
+          "X-Relay-Frame-Width": String(item.width),
+          "X-Relay-Frame-Height": String(item.height),
+          "X-Relay-Keyframe": item.key ? "1" : "0",
+        });
+        applyFeedback(response);
       }
     } catch {
       if (share === current) stopShare("Screen sharing ended. Choose Share screen to try again.");
     } finally {
-      uploading = false;
+      drainingH264 = false;
+      if (!stopped && share === current && h264Outbox.length > 0) drainH264();
     }
   }
 
-  function videoFrame() {
-    if (share !== current) return;
-    if (performance.now() - startedAt >= interval - 3) upload();
-    callback = video.requestVideoFrameCallback(videoFrame);
+  function ensureEncoder(srcW, srcH) {
+    const scale = Math.min(1, 1280 / srcW, 720 / srcH);
+    const width = Math.max(2, Math.round(srcW * scale) & ~1);
+    const height = Math.max(2, Math.round(srcH * scale) & ~1);
+    if (!encoder || width !== encW || height !== encH) {
+      closeEncoder();
+      encW = width;
+      encH = height;
+      encBitrate = targetBitrate;
+      forceKeyframe = true;
+      framesSinceKey = 0;
+      encoder = new VideoEncoder({
+        output: chunk => {
+          if (stopped || share !== current || activeCodec !== "h264") return;
+          const bytes = new Uint8Array(chunk.byteLength);
+          chunk.copyTo(bytes);
+          h264Outbox.push({ bytes, width: encW, height: encH, key: chunk.type === "key" });
+          drainH264();
+        },
+        error: () => {
+          activeCodec = "jpeg";
+          closeEncoder();
+        },
+      });
+      encoder.configure({
+        codec: h264Codec, width: encW, height: encH, bitrate: encBitrate,
+        framerate: 30, latencyMode: "realtime", bitrateMode: "variable", avc: { format: "annexb" },
+      });
+    } else if (Math.abs(targetBitrate - encBitrate) / encBitrate > 0.15) {
+      encBitrate = targetBitrate;
+      encoder.configure({
+        codec: h264Codec, width: encW, height: encH, bitrate: encBitrate,
+        framerate: 30, latencyMode: "realtime", bitrateMode: "variable", avc: { format: "annexb" },
+      });
+    }
+    return { width, height };
   }
 
-  function watchdog() {
-    if (share !== current) return;
-    // Static screens and background video elements still need a fresh share lease.
-    const newMedia = video.currentTime !== mediaTime;
-    const delay = frameCallbacks && !newMedia ? Math.max(330, interval * 2) : interval;
-    if (performance.now() - startedAt >= delay - 3) upload();
-    timer = setTimeout(watchdog, Math.max(10, Math.min(67, delay - (performance.now() - startedAt))));
+  function encodeH264Frame(source, srcW, srcH, timestamp) {
+    const { width, height } = ensureEncoder(srcW, srcH);
+    if (!encoder || (!forceKeyframe && (encoder.encodeQueueSize > 2 || h264Outbox.length > 3))) {
+      return;
+    }
+    let frameToEncode;
+    let ownsFrame = false;
+    if (source instanceof VideoFrame && srcW === width && srcH === height) {
+      frameToEncode = source;
+    } else {
+      if (canvas.width !== width) canvas.width = width;
+      if (canvas.height !== height) canvas.height = height;
+      context.drawImage(source, 0, 0, width, height);
+      frameToEncode = new VideoFrame(canvas, { timestamp });
+      ownsFrame = true;
+    }
+    const keyFrame = forceKeyframe || framesSinceKey >= 90;
+    try {
+      encoder.encode(frameToEncode, { keyFrame });
+      forceKeyframe = false;
+      framesSinceKey = keyFrame ? 0 : framesSinceKey + 1;
+    } finally {
+      if (ownsFrame) frameToEncode.close();
+    }
+  }
+
+  async function encodeJpeg(source, maxDim, quality) {
+    const srcW = source instanceof VideoFrame ? source.displayWidth : source.videoWidth;
+    const srcH = source instanceof VideoFrame ? source.displayHeight : source.videoHeight;
+    if (!srcW || !srcH) return null;
+    const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
+    const width = Math.max(2, Math.round(srcW * scale) & ~1);
+    const height = Math.max(2, Math.round(srcH * scale) & ~1);
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    context.drawImage(source, 0, 0, width, height);
+    if (typeof canvas.convertToBlob === "function") {
+      return canvas.convertToBlob({ type: "image/jpeg", quality });
+    }
+    return new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", quality));
+  }
+
+  async function sendJpegFrame(source) {
+    const tierIndex = uploadLimit >= 42000 ? 0 : uploadLimit >= 26000 ? 1 : uploadLimit >= 16000 ? 2 : 3;
+    let maxDim = TIERS[tierIndex];
+    let quality = Math.min(interval > 100 ? 0.48 : 0.58, lastJpegQuality);
+    let jpeg = await encodeJpeg(source, maxDim, quality);
+    if (jpeg && jpeg.size > uploadLimit) {
+      const nextTier = TIERS[Math.min(TIERS.length - 1, tierIndex + 1)];
+      quality = Math.max(0.32, Math.min(0.45, quality * 0.8));
+      jpeg = await encodeJpeg(source, nextTier, quality);
+      lastJpegQuality = quality;
+    } else if (jpeg && jpeg.size < uploadLimit * 0.7) {
+      lastJpegQuality = Math.min(0.58, lastJpegQuality + 0.03);
+    }
+    if (!stopped && share === current && jpeg && jpeg.size <= 70500) {
+      const response = await uploadBinary("image/jpeg", jpeg);
+      applyFeedback(response);
+    }
+  }
+
+  async function processSource(source, srcW, srcH, timestamp) {
+    if (stopped || share !== current || busy) return;
+    busy = true;
+    lastUploadAt = performance.now();
+    try {
+      if (activeCodec === "h264" && h264Codec) {
+        encodeH264Frame(source, srcW, srcH, timestamp);
+      } else {
+        await sendJpegFrame(source);
+      }
+    } catch {
+      if (share === current) stopShare("Screen sharing ended. Choose Share screen to try again.");
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function pump() {
+    if (stopped || share !== current) return;
+    const now = performance.now();
+    if (useProcessor) {
+      if (latestFrame && !busy && now - lastUploadAt >= interval - 3) {
+        const frame = latestFrame;
+        latestFrame = null;
+        try {
+          await processSource(frame, frame.displayWidth, frame.displayHeight, frame.timestamp);
+        } finally {
+          frame.close();
+        }
+      } else if (now - lastLeaseAt >= 1500 && !busy && !drainingH264) {
+        lastLeaseAt = now;
+        try {
+          applyFeedback(await uploadBinary("application/octet-stream", new Uint8Array(0)));
+        } catch {
+          if (share === current) stopShare("Screen sharing ended. Choose Share screen to try again.");
+        }
+      }
+    } else if (video && video.videoWidth && video.videoHeight && !busy) {
+      const hasRvfc = typeof video.requestVideoFrameCallback === "function";
+      if ((hasNewVideoFrame || !hasRvfc) && now - lastUploadAt >= interval - 3) {
+        hasNewVideoFrame = false;
+        await processSource(video, video.videoWidth, video.videoHeight, Math.round(now * 1000));
+      } else if (now - lastLeaseAt >= 1500 && !drainingH264) {
+        lastLeaseAt = now;
+        try {
+          applyFeedback(await uploadBinary("application/octet-stream", new Uint8Array(0)));
+        } catch {
+          if (share === current) stopShare("Screen sharing ended. Choose Share screen to try again.");
+        }
+      }
+    }
+  }
+
+  if (useProcessor) {
+    reader = new MediaStreamTrackProcessor({ track }).readable.getReader();
+    (async () => {
+      try {
+        while (!stopped && share === current) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (latestFrame) latestFrame.close();
+          latestFrame = value;
+          pump();
+        }
+      } catch {}
+    })();
+  } else if (video && typeof video.requestVideoFrameCallback === "function") {
+    const onVideoFrame = () => {
+      if (stopped || share !== current) return;
+      hasNewVideoFrame = true;
+      videoCallback = video.requestVideoFrameCallback(onVideoFrame);
+    };
+    videoCallback = video.requestVideoFrameCallback(onVideoFrame);
+  }
+
+  try {
+    worker = new Worker("/frame-worker.js");
+    worker.onmessage = () => pump();
+    worker.postMessage(useProcessor ? 250 : 33);
+  } catch {
+    const tick = () => {
+      if (stopped || share !== current) return;
+      pump();
+      fallbackTimer = setTimeout(tick, useProcessor ? 250 : interval);
+    };
+    fallbackTimer = setTimeout(tick, 33);
   }
 
   current.stopFrames = () => {
-    clearTimeout(timer);
-    if (callback !== undefined) video.cancelVideoFrameCallback(callback);
+    stopped = true;
+    clearTimeout(fallbackTimer);
+    if (videoCallback !== undefined && video) video.cancelVideoFrameCallback(videoCallback);
+    if (worker) worker.terminate();
+    if (reader) reader.cancel().catch(() => {});
+    if (latestFrame) {
+      latestFrame.close();
+      latestFrame = null;
+    }
+    closeEncoder();
   };
-  if (frameCallbacks) callback = video.requestVideoFrameCallback(videoFrame);
-  watchdog();
 }
 
 el("start-screen").onclick = async () => {
@@ -343,16 +573,24 @@ el("start-screen").onclick = async () => {
   screenControls("Choose what to share in your browser.");
   let stream;
   let key;
+  let video = null;
   try {
+    const h264CodecPromise = detectH264Codec();
     stream = await navigator.mediaDevices.getDisplayMedia({
-      video: { frameRate: { ideal: 20, max: 20 }, cursor: "always" }, audio: false,
+      video: { frameRate: { ideal: 30, max: 30 }, cursor: "always" }, audio: false,
     });
-    const video = document.createElement("video");
-    video.muted = true;
-    video.srcObject = stream;
     const track = stream.getVideoTracks()[0];
-    await video.play();
-    ({ key } = await request("screen/start", { sessionId }));
+    if (typeof MediaStreamTrackProcessor !== "function") {
+      video = document.createElement("video");
+      video.muted = true;
+      video.playsInline = true;
+      video.style.cssText = "position:fixed;left:0;top:0;width:1px;height:1px;opacity:0.001;pointer-events:none;";
+      video.srcObject = stream;
+      document.body.appendChild(video);
+      await video.play();
+    }
+    const started = await request("screen/start", { sessionId });
+    key = started.key;
     if (track.readyState !== "live") throw new Error("Screen sharing was cancelled.");
     const current = { key, sessionId, stream, video };
     share = current;
@@ -360,9 +598,13 @@ el("start-screen").onclick = async () => {
       if (share === current) stopShare();
     }, { once: true });
     screenControls("Your screen is visible on your paired phone. Keep this page open.");
-    sendFrames(current);
+    sendFrames(current, started.codec, await h264CodecPromise);
   } catch {
     if (stream) stream.getTracks().forEach(track => track.stop());
+    if (video) {
+      video.srcObject = null;
+      video.remove();
+    }
     if (key) request("screen/stop", { key }).catch(() => {});
     screenControls("Screen sharing did not start. Use Share screen to try again.");
   } finally {

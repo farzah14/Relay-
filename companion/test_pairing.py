@@ -11,8 +11,9 @@ from urllib.error import HTTPError
 from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
 
 from live_stream import (
-    HEADER, INITIAL_FRAME_BYTES, MIN_FRAME_BYTES, MIN_FRAME_INTERVAL, UPGRADE,
-    VIDEO_ACK_BUDGET, VIDEO_WINDOW, LiveStream, json_packet, packet,
+    H264_CHUNK, H264_HEADER, H264_QUEUE_MAX, HEADER, INITIAL_FRAME_BYTES,
+    MIN_FRAME_BYTES, MIN_FRAME_INTERVAL, UPGRADE, VIDEO_ACK_BUDGET,
+    VIDEO_WINDOW, LiveStream, json_packet, packet,
 )
 from remote_input import HOLD_SECONDS, InputError, InvalidInput
 from server import CODE_LIFETIME, MAX_INCORRECT_CODES, SESSION_LIFETIME, Pairing, PairingServer, make_identity
@@ -269,15 +270,16 @@ class PairingTests(unittest.TestCase):
         self.assertNotIn("key", denied)
         self.assertTrue(self.post("/screen/frame", {}, token)[1]["sharing"])
 
-    def stream(self, token, expected=101):
+    def stream(self, token, expected=101, codecs=None):
         raw = socket.create_connection(("127.0.0.1", self.server.server_port), timeout=2)
         connection = self.trust.wrap_socket(raw, server_hostname="127.0.0.1")
         reader = connection.makefile("rb")
         self.addCleanup(connection.close)
         self.addCleanup(reader.close)
+        codec_header = f"X-Relay-Codecs: {codecs}\r\n" if codecs else ""
         request = (
             "POST /session/stream HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\n"
-            f"Upgrade: {UPGRADE}\r\nAuthorization: Bearer {token}\r\nContent-Length: 0\r\n\r\n"
+            f"Upgrade: {UPGRADE}\r\n{codec_header}Authorization: Bearer {token}\r\nContent-Length: 0\r\n\r\n"
         )
         connection.sendall(request.encode())
         self.assertEqual(int(reader.readline().split()[1]), expected)
@@ -460,6 +462,91 @@ class PairingTests(unittest.TestCase):
         self.assertEqual(send(tap), 400)
         self.assertEqual(backend.events[-1], ("button", "left", False))
         self.assertFalse(self.wait_for_controls("enabled", token)["absolute"])
+
+    def test_h264_stream_negotiation_gop_safety_and_jpeg_fallback(self):
+        request = self.request_id()
+        token = self.approve(request)
+        connection, reader = self.stream(token, codecs="h264,jpeg")
+        self.assertFalse(json.loads(self.read_until(reader, b"S"))["sharing"])
+        share = self.pairing.start_screen(request)
+        self.assertEqual(self.pairing.screen_codec(), "h264")
+
+        # Delta frame before any IDR must be dropped cleanly; keyframe starts stream.
+        delta = b"\x00\x00\x00\x01\x41delta"
+        idr = b"\x00\x00\x00\x01\x65" + (b"k" * (H264_CHUNK + 200))
+        res = self.pairing.publish_screen_binary(share, delta, "video/h264", frame_size=(1280, 720), keyframe=False)
+        self.assertTrue(res["keyframe"])
+        res = self.pairing.publish_screen_binary(share, idr, "video/h264", frame_size=(1280, 720), keyframe=True)
+        self.assertEqual(res["codec"], "h264")
+        self.assertFalse(res["keyframe"])
+        self.assertTrue(json.loads(self.read_until(reader, b"S"))["sharing"])
+
+        chunks = []
+        while True:
+            kind, payload = self.read_message(reader)
+            self.assertIn(kind, (b"H", b"E"))
+            chunks.append(payload)
+            if kind == b"E":
+                break
+        assembled = b"".join(chunks)
+        flags, width, height = H264_HEADER.unpack_from(assembled)
+        self.assertEqual((flags, width, height), (1, 1280, 720))
+        self.assertEqual(assembled[H264_HEADER.size:], idr)
+        connection.sendall(packet(b"F", b""))
+
+        # Requesting a keyframe via 'R' sets keyframe=True on next upload response.
+        connection.sendall(packet(b"R", b""))
+        deadline = time.monotonic() + 2
+        while not self.pairing.session.stream.keyframe_requested and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(
+            self.pairing.publish_screen_binary(share, b"", "application/octet-stream")["keyframe"]
+        )
+
+        # Runtime fallback via 'C\x00' switches codec to JPEG and delivers JPEG frames.
+        connection.sendall(packet(b"C", b"\x00"))
+        deadline = time.monotonic() + 2
+        while self.pairing.screen_codec() != "jpeg" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(self.pairing.screen_codec(), "jpeg")
+        jpeg = b"\xff\xd8fallback-jpeg\xff\xd9"
+        self.pairing.publish_screen_binary(share, jpeg, "image/jpeg")
+        self.assertEqual(self.read_until(reader, b"F"), jpeg)
+
+    def test_h264_queue_overflow_requests_keyframe_instead_of_dropping_mid_gop(self):
+        request = self.request_id()
+        token = self.approve(request)
+        share = self.pairing.start_screen(request)
+        stream = LiveStream(None, self.pairing, token, None, supports_h264=True)
+        self.pairing.open_stream(stream)
+        self.assertTrue(stream.consume_keyframe_request())
+        stream.enqueue_h264(True, 640, 360, b"\x00\x00\x00\x01\x65idr")
+        for idx in range(H264_QUEUE_MAX):
+            stream.enqueue_h264(False, 640, 360, f"p{idx}".encode())
+        # Exceeding H264_QUEUE_MAX clears backlog and demands a clean IDR.
+        self.assertEqual(len(stream.h264_queue), 0)
+        self.assertTrue(stream.waiting_for_keyframe)
+        self.assertTrue(stream.consume_keyframe_request())
+        # Subsequent P-frame is ignored until an IDR arrives.
+        stream.enqueue_h264(False, 640, 360, b"stale-p")
+        self.assertEqual(len(stream.h264_queue), 0)
+
+    def test_live_stream_wakes_immediately_on_notify(self):
+        request = self.request_id()
+        token = self.approve(request)
+        share = self.pairing.start_screen(request)
+        _, reader = self.stream(token, codecs="h264,jpeg")
+        self.assertFalse(json.loads(self.read_until(reader, b"S"))["sharing"])
+        # Wait briefly so LiveStream.run() is parked in select() (POLL_SECONDS=0.200).
+        time.sleep(0.05)
+        start = time.monotonic()
+        self.pairing.publish_screen_binary(
+            share, b"\x00\x00\x00\x01\x65idr", "video/h264", frame_size=(640, 360), keyframe=True,
+        )
+        self.assertTrue(json.loads(self.read_until(reader, b"S"))["sharing"])
+        self.assertEqual(self.read_until(reader, b"E")[H264_HEADER.size:], b"\x00\x00\x00\x01\x65idr")
+        elapsed = time.monotonic() - start
+        self.assertLess(elapsed, 0.12)
 
 
 if __name__ == "__main__":
