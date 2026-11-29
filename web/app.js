@@ -74,7 +74,7 @@ function render() {
   const showSetup = !state.relay || editing;
   el("relay-form").hidden = !showSetup;
   el("invitation").hidden = showSetup;
-  el("relay-origin").textContent = state.relay || "";
+  el("relay-origin").textContent = state.relay ? "Relay Internet" : "";
   const { state: phase, seconds } = state.invite;
   const descriptions = {
     idle: "Create an invitation to share with the phone you want to pair.",
