@@ -11,6 +11,7 @@ let ended = false;
 let latest;
 let share;
 let pickingScreen = false;
+let changingInput = false;
 
 function notice(message = "") {
   el("notice").textContent = message;
@@ -41,6 +42,7 @@ function render() {
   el("methods").hidden = occupied;
   el("screen-panel").hidden = !state.connected;
   if (share && share.sessionId !== state.sessionId) stopShare();
+  renderInput();
   if (occupied) {
     el("session-title").textContent = state.pending ? "Approve this phone?" : "Phone paired";
     el("session-device").textContent = state.pending
@@ -93,6 +95,44 @@ function render() {
     el("invite-text").value = "";
   }
 }
+
+function renderInput() {
+  const input = latest?.input;
+  const active = Boolean(share && input);
+  el("input-panel").hidden = !active;
+  if (!active) return;
+  const enabled = input.state === "enabled";
+  const starting = input.state === "starting";
+  const unavailable = input.state === "unavailable";
+  el("enable-input").hidden = !latest.inputClient || enabled || starting || unavailable;
+  el("enable-input").disabled = changingInput || !latest.inputReady;
+  el("disable-input").hidden = !enabled && !starting;
+  el("disable-input").disabled = changingInput;
+  const capabilities = [input.pointer && "touchpad", input.keyboard && "keyboard"].filter(Boolean).join(" and ");
+  const descriptions = {
+    enabled: "The paired phone can use the " + capabilities + ".",
+    starting: "Starting controls…",
+    disabled: input.platform === "Wayland"
+      ? "Enable controls, then approve remote control in your desktop’s permission dialog."
+      : "Enable controls to let the paired phone use the touchpad and keyboard.",
+  };
+  el("input-status").textContent = !latest.inputClient ? "Update Relay on the paired phone to use controls."
+    : input.message || descriptions[input.state] || "";
+}
+
+async function changeInput(enable) {
+  if (!share || changingInput) return;
+  changingInput = true;
+  renderInput();
+  try {
+    await action(enable ? "input/enable" : "input/disable", { key: share.key });
+  } finally {
+    changingInput = false;
+    renderInput();
+  }
+}
+el("enable-input").onclick = () => changeInput(true);
+el("disable-input").onclick = () => changeInput(false);
 
 async function refresh() {
   latest = await request("state");
@@ -191,43 +231,105 @@ function screenControls(message) {
   el("start-screen").hidden = Boolean(share);
   el("start-screen").disabled = pickingScreen;
   el("stop-screen").hidden = !share;
+  renderInput();
 }
 
 function stopShare(message = "Choose a screen or window to view on your phone.") {
   const current = share;
   if (!current) return;
   share = undefined;
+  current.stopFrames?.();
   current.stream.getTracks().forEach(track => track.stop());
   current.video.srcObject = null;
   request("screen/stop", { key: current.key }).catch(() => {});
   screenControls(message);
 }
 
-async function sendFrames(current) {
+function sendFrames(current) {
+  const { video } = current;
   const canvas = document.createElement("canvas");
   const context = canvas.getContext("2d");
-  try {
-    while (share === current) {
-      const { videoWidth: width, videoHeight: height } = current.video;
-      if (width && height) {
-        const scale = Math.min(1, 960 / Math.max(width, height));
-        canvas.width = Math.max(1, Math.round(width * scale));
-        canvas.height = Math.max(1, Math.round(height * scale));
-        context.drawImage(current.video, 0, 0, canvas.width, canvas.height);
-        let frame = canvas.toDataURL("image/jpeg", 0.58).split(",")[1];
-        if (frame.length > 94000) {
-          canvas.width = Math.max(1, Math.round(canvas.width * 0.6));
-          canvas.height = Math.max(1, Math.round(canvas.height * 0.6));
-          context.drawImage(current.video, 0, 0, canvas.width, canvas.height);
-          frame = canvas.toDataURL("image/jpeg", 0.45).split(",")[1];
-        }
-        if (frame.length <= 94000) await request("screen/frame", { key: current.key, frame });
-      }
-      await new Promise(resolve => setTimeout(resolve, 400));
-    }
-  } catch {
-    if (share === current) stopShare("Screen sharing ended. Choose Share screen to try again.");
+  const frameCallbacks = typeof video.requestVideoFrameCallback === "function";
+  let interval = 400;
+  let uploadLimit = 32000;
+  let startedAt = -Infinity;
+  let mediaTime = -1;
+  let uploading = false;
+  let callback;
+  let timer;
+
+  async function encode(scale, quality) {
+    const width = Math.max(1, Math.round(video.videoWidth * scale));
+    const height = Math.max(1, Math.round(video.videoHeight * scale));
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    context.drawImage(video, 0, 0, width, height);
+    return new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", quality));
   }
+
+  async function upload() {
+    if (share !== current || uploading || !video.videoWidth || !video.videoHeight) return;
+    uploading = true;
+    startedAt = performance.now();
+    mediaTime = video.currentTime;
+    const source = {
+      surface: current.stream.getVideoTracks()[0].getSettings().displaySurface,
+      width: video.videoWidth, height: video.videoHeight,
+    };
+    try {
+      const scale = Math.min(1, 960 / Math.max(video.videoWidth, video.videoHeight))
+        * Math.min(1, Math.sqrt(uploadLimit / 32000));
+      const quality = interval > 100 ? 0.47 : 0.58;
+      let jpeg = await encode(scale, quality);
+      if (jpeg && jpeg.size > uploadLimit) {
+        const maximum = jpeg.size > 70500 ? 0.6 : 0.85;
+        const reduction = Math.max(0.3, Math.min(maximum, 0.85 * Math.sqrt(uploadLimit / jpeg.size)));
+        jpeg = await encode(scale * reduction, 0.42);
+      }
+      if (share === current && jpeg && jpeg.size <= 70500) {
+        const bytes = new Uint8Array(await jpeg.arrayBuffer());
+        // The dashboard keeps the existing JPEG upload API for older phones.
+        let raw = "";
+        for (let offset = 0; offset < bytes.length; offset += 8192) {
+          raw += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
+        }
+        if (share === current) {
+          const response = await request("screen/frame", { key: current.key, frame: btoa(raw), source });
+          interval = Math.max(50, Math.min(400, response.interval || 400));
+          if (Number.isFinite(response.maxFrameBytes)) {
+            uploadLimit = Math.max(8000, Math.min(70500, response.maxFrameBytes));
+          } else if (response.streaming && interval > 105) uploadLimit = Math.max(26000, uploadLimit - 5000);
+          else if (interval < 75) uploadLimit = Math.min(70500, uploadLimit + 2000);
+        }
+      }
+    } catch {
+      if (share === current) stopShare("Screen sharing ended. Choose Share screen to try again.");
+    } finally {
+      uploading = false;
+    }
+  }
+
+  function videoFrame() {
+    if (share !== current) return;
+    if (performance.now() - startedAt >= interval - 3) upload();
+    callback = video.requestVideoFrameCallback(videoFrame);
+  }
+
+  function watchdog() {
+    if (share !== current) return;
+    // Static screens and background video elements still need a fresh share lease.
+    const newMedia = video.currentTime !== mediaTime;
+    const delay = frameCallbacks && !newMedia ? Math.max(330, interval * 2) : interval;
+    if (performance.now() - startedAt >= delay - 3) upload();
+    timer = setTimeout(watchdog, Math.max(10, Math.min(67, delay - (performance.now() - startedAt))));
+  }
+
+  current.stopFrames = () => {
+    clearTimeout(timer);
+    if (callback !== undefined) video.cancelVideoFrameCallback(callback);
+  };
+  if (frameCallbacks) callback = video.requestVideoFrameCallback(videoFrame);
+  watchdog();
 }
 
 el("start-screen").onclick = async () => {
@@ -242,7 +344,9 @@ el("start-screen").onclick = async () => {
   let stream;
   let key;
   try {
-    stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 5 }, audio: false });
+    stream = await navigator.mediaDevices.getDisplayMedia({
+      video: { frameRate: { ideal: 20, max: 20 }, cursor: "always" }, audio: false,
+    });
     const video = document.createElement("video");
     video.muted = true;
     video.srcObject = stream;

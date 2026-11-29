@@ -1,2 +1,5 @@
+cryptography==45.0.7
 qrcode==8.2
 websockets==15.0.1
+dbus-next==0.2.3
+python-xlib==0.33

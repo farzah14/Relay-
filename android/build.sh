@@ -16,7 +16,7 @@ trap 'rm -rf "$work"' EXIT
 mkdir "$work/classes" "$work/dex" "$work/generated"
 "$tools/aapt2" compile --dir "$project/res" -o "$work/resources.zip"
 "$tools/aapt2" link -I "$platform" --manifest "$project/AndroidManifest.xml" -A "$project/assets" \
-    --java "$work/generated" --version-code 4 --version-name 0.3.0 -o "$work/unsigned.apk" "$work/resources.zip"
+    --java "$work/generated" --version-code 10 --version-name 0.5.4 -o "$work/unsigned.apk" "$work/resources.zip"
 mapfile -d '' sources < <(find "$project/src" "$work/generated" -name '*.java' -print0)
 if [[ -n ${RELAY_ECJ_JAR:-} ]]; then
     java -jar "$RELAY_ECJ_JAR" -source 8 -target 8 \
@@ -34,5 +34,5 @@ signing=(--ks "$key")
 if [[ -n ${RELAY_STORE_PASS:-} ]]; then
     signing+=(--ks-pass env:RELAY_STORE_PASS --key-pass env:RELAY_STORE_PASS)
 fi
-"$tools/apksigner" sign "${signing[@]}" --out "$output" "$work/aligned.apk"
+"$tools/apksigner" sign "${signing[@]}" --v4-signing-enabled false --out "$output" "$work/aligned.apk"
 "$tools/apksigner" verify "$output"

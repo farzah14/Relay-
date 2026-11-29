@@ -1,6 +1,6 @@
-# Relay pairing preview
+# Relay Desktop
 
-Relay pairs an installed Android app with a Linux companion on the same Wi-Fi or through a configured internet relay. This build implements pairing, approval on the computer, and disconnect from either device. The [implementation plan](PLAN.md) covers live screen viewing, pointer control, and typing in the following milestones.
+Relay pairs an Android phone with a Linux computer on the same Wi-Fi or through a hosted internet relay. The computer can share a live screen and give the paired phone permission to use a touchpad and keyboard.
 
 ## Open the pairing website on Linux
 
@@ -10,18 +10,30 @@ Relay opens a local pairing page in your default browser. Use it to see the QR c
 
 ## View your laptop screen live
 
-Update both Relay Desktop and the Android app to the live-view release. Pair as usual, then click **Share screen** on the laptop's Relay page. Choose a screen, window, or tab in the browser's picker. The **Live screen** view on Android updates while sharing. Click **Stop sharing** on the laptop to clear the phone's view.
+Pair your phone, then click **Share screen** on the laptop's Relay page. Choose a screen, window, or tab in the browser's picker. The **Live screen** view on Android updates while sharing. Click **Stop sharing** on the laptop to clear the phone's view.
 
-Screen selection uses the browser's screen-sharing support. On Wayland, the browser and desktop need a working screen-sharing portal. For viewing over the internet, update the hosted relay using the current deployment files and rebuild its container.
+On Wayland, the browser and desktop need a working screen-sharing portal. For viewing over the internet, use a hosted relay version that already supports live viewing.
 
 For an internet invitation, choose **Over the internet** in the browser. Enter your hosted relay address and its registration token, save the settings, then choose **Create invitation** and **Copy invitation**. Paste the invitation into Relay on Android. The hosted relay setup is below.
 
+## Use the phone as a touchpad and keyboard
+
+1. Install Relay 0.5.4 on both devices, pair the phone, and start screen sharing. The live connection targets up to 20 frames per second. When acknowledgements slow down, Relay reduces the JPEG size and limits the amount of video waiting for delivery. Either device can still pair with Relay 0.4.0 using the earlier polling mode.
+2. Click **Enable controls** on the laptop's Relay page. On Wayland, approve remote control in the desktop permission dialog. If permission is declined, you can keep watching the live screen and try granting access again.
+3. Open **Touchpad**, then slide to move the cursor or tap to left-click. Use **Right click** or the scroll buttons as needed. Tap **Drag**, then slide on the pad and lift your finger to release.
+4. Open **Keyboard**, compose text, and tap **Send**. In clipboard mode, this replaces the laptop clipboard and sends the standard paste shortcut to the focused app. If the Wayland clipboard portal is unavailable, Relay can type up to 80 ASCII characters per send with keyboard permission. Enter, Backspace, Esc, and the arrow buttons work immediately when keyboard access is available.
+5. Click **Disable controls** to keep viewing with input disabled. **Stop sharing** and **Disconnect** also revoke input. If drag updates stop reaching the laptop, Relay releases the mouse button after 2.5 seconds.
+
+X11 requires the XTest extension. Wayland requires a desktop that exposes pointer or keyboard devices through the XDG Remote Desktop portal. The clipboard portal is optional. Relay shows the phone which capabilities were granted. Android releases before 0.4.0 can view the live screen and need an update to use controls.
+
+Tap the **Fullscreen** icon on Android to fill the available screen while preserving the laptop image's proportions. Pinch with two fingers to zoom up to 4×, and move both fingers to pan the enlarged image. With controls enabled, tap the shared image to click and hold your finger down to drag. Share the entire monitor on single-monitor X11 to click at the matching point. On Wayland and with other capture sources, swipe the image to move the cursor and tap to click where the cursor is. Tap **⋮** to reveal the toolbar. In portrait, the selected control panel opens below the picture. In landscape, it opens beside the picture. **Back** closes the control panel and then exits fullscreen.
+
 ## Run the Linux companion from source
 
-Use Python 3.9 or later, Tk, and OpenSSL in your desktop session. On Debian or Ubuntu, install the prerequisites if needed.
+Use Python 3.9 or later and a browser with screen sharing support in your desktop session. On Debian or Ubuntu, install the virtual environment package if needed.
 
 ```sh
-sudo apt install python3-venv python3-tk openssl
+sudo apt install python3-venv
 ```
 
 Open a terminal in the extracted Relay folder and run:
@@ -29,18 +41,18 @@ Open a terminal in the extracted Relay folder and run:
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -r companion/requirements.txt
-.venv/bin/python companion/desktop.py
+.venv/bin/python companion/browser.py
 ```
 
 If you already have the companion set up, run the `pip install` command again with the new bundle.
 
-The companion displays the computer's address, a computer ID, a pairing code, and a QR code. If the window shows a VPN address or another interface, restart it with `--address` followed by your Wi-Fi IPv4 address. The default port is 8765.
+The browser dashboard displays the computer's address, a computer ID, a pairing code, and a QR code.
 
 ## Pair an Android phone
 
 1. Open `Relay-pairing.apk` on an Android 8.0 or later phone. If the previous Relay preview is installed, choose **Update**.
 2. Connect your phone and computer to the same Wi-Fi network.
-3. Open Relay on the phone and tap **Scan QR code**. You can also tap **Enter details manually** and copy the address, computer ID, and code from the Linux window.
+3. Open Relay on the phone and tap **Scan QR code**. Center the entire QR code and its white border in the camera frame. You can also tap **Enter details manually** and copy the address, computer ID, and code from the Linux window.
 4. Select **Approve** on Linux. Both devices should show that they are paired.
 5. Disconnect from either device to end the session.
 
@@ -64,17 +76,7 @@ The relay uses a single DNS name and a registration token for companions. Keep t
 
 ### Connect and invite a phone
 
-On the Linux computer you want to pair with, start the companion using the relay’s address and registration token.
-
-```bash
-export RELAY_URL=wss://relay.example.com
-read -rsp 'Relay registration token: ' RELAY_HOST_TOKEN
-export RELAY_HOST_TOKEN
-printf '\n'
-.venv/bin/python companion/desktop.py
-```
-
-1. In the Linux companion, choose **Over the internet**, **Create invitation**, then **Copy invitation**.
+1. In the Linux browser dashboard, choose **Over the internet** and save the relay address and registration token. Choose **Create invitation**, then **Copy invitation**.
 2. Share the full invitation with the intended phone user. On Android, open **Over the internet**, paste the invitation, and tap **Request pairing**.
 3. On Linux, check the requesting device name and choose **Approve**. Either device can disconnect. If the connection ends, create a new invitation.
 
@@ -92,8 +94,30 @@ export RELAY_KEYSTORE=/path/to/relay-signing.p12
 ./android/build.sh
 ```
 
-The APK is written to `dist/Relay-pairing.apk`. Run the Linux pairing tests with:
+The APK is written to `dist/Relay-pairing.apk`. Use the keystore from the previous Android release so installed copies can update in place.
+
+## Build the Linux installer and portable ZIP
+
+Build on x86-64 Linux with the Python shared library, `binutils`, `dpkg-deb`, and `zip`. On Ubuntu 22.04, install `libpython3.10` to build both packages with a minimum glibc version of 2.35.
 
 ```sh
-python3 -m unittest discover -s companion -v
+python3 -m venv .venv
+.venv/bin/python -m pip install -r packaging/desktop-build-requirements.txt
+PYTHON=.venv/bin/python ./packaging/build-linux.sh
 ```
+
+The installer and portable ZIP are written to `dist/`. Run the pairing and input tests from the repository root.
+
+```sh
+.venv/bin/python -m unittest discover -s companion -v
+```
+
+## Verification
+
+- Relay 0.5.3 delivered about 20 fps with a changing X11 desktop over local HTTPS and the local internet relay. In a separate synthetic run with 24 KB frames and 120 ms added before each acknowledgement, throughput increased from 7.2 fps on 0.5.1 to 20 fps. Real network and phone performance depends on bandwidth, capture, and decoding.
+- Android 9 and 15 runtime tests covered the fullscreen and disconnect icons, pinch zoom, two-finger panning, and preservation of the zoomed region when the JPEG size changes.
+- Relay 0.5.1 mapped taps and drags to the expected points on a shared X11 monitor over LAN and a local relay. The Android QR decoder read the dashboard code in normal, rotated, inverted, and reduced-contrast test frames. Live camera capture and fullscreen gestures on a physical Android phone still need device verification.
+- Relay 0.5.0 was tested with X.Org Server 21.1.16 (Xvfb), Chromium, and a Tk editor over LAN HTTPS and a local instance of the internet relay with inner TLS. Checks covered movement, clicks, scroll, drag, Unicode paste, special keys, approval, and drag release on disconnect. Both connection modes also passed through the earlier polling interface.
+- In one local run with a continuously changing desktop, the client received 15.0 fps over LAN and 14.9 fps through the local relay. Across 16 input samples per path, the longest input-to-acknowledgement times were 2 ms and 7 ms, and the longest input-to-updated-JPEG times were 124 ms and 157 ms. A physical phone and real internet path are needed to measure end-to-end latency.
+- GNOME Shell 48.7 with the GNOME portal 48.0 accepted pointer, keyboard, and clipboard commands in the Relay 0.4.0 tests. In 0.5.0, the Wayland D-Bus integration tests passed for denial, cancellation, revocation, keyboard fallback, and clipboard transfer. KDE Wayland and the new Android layouts still need device verification.
+- Both Linux packages were built on Ubuntu 22.04 and smoke-tested on Debian 13.

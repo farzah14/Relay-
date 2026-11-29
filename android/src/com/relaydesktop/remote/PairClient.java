@@ -1,9 +1,14 @@
 package com.relaydesktop.remote;
 
+import android.net.Uri;
+
 import java.io.ByteArrayOutputStream;
+import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.Proxy;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -15,10 +20,13 @@ import java.util.Arrays;
 
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509TrustManager;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 final class PairClient implements AutoCloseable {
@@ -53,6 +61,18 @@ final class PairClient implements AutoCloseable {
                 throw new InvalidDetails(Field.IDENTITY, "Enter the computer ID shown in Relay.");
             }
             pin = fingerprintBytes(hex);
+        }
+
+        static Details fromQr(String text) {
+            if (text == null || text.length() > 1024) {
+                throw new IllegalArgumentException("Scan the QR code shown in Relay Desktop.");
+            }
+            Uri uri = Uri.parse(text.trim());
+            if (!"relay".equals(uri.getScheme()) || !"pair".equals(uri.getHost())) {
+                throw new IllegalArgumentException("Scan the QR code shown in Relay Desktop.");
+            }
+            return new Details(uri.getQueryParameter("address"), uri.getQueryParameter("fingerprint"),
+                    uri.getQueryParameter("code"));
         }
 
         private static String normalizeAddress(String input) {
@@ -148,7 +168,33 @@ final class PairClient implements AutoCloseable {
     }
 
     JSONObject screen(String token, int after) throws Exception {
-        return post("/screen/frame", new JSONObject().put("after", after), token);
+        return post("/screen/frame", new JSONObject().put("after", after).put("input", 1), token);
+    }
+
+    JSONObject input(String token, String key, JSONArray actions) throws Exception {
+        return post("/input/events", new JSONObject().put("key", key).put("actions", actions), token);
+    }
+
+    LiveStream stream(String token) throws IOException {
+        if (internet != null) return internet.stream(token);
+        URI address = URI.create("https://" + details.address);
+        Socket raw = new Socket(Proxy.NO_PROXY);
+        try {
+            raw.connect(new InetSocketAddress(address.getHost(), address.getPort()), 4000);
+            raw.setTcpNoDelay(true);
+            SSLSocket socket = (SSLSocket) tls.createSocket(raw, address.getHost(), address.getPort(), true);
+            SSLParameters parameters = socket.getSSLParameters();
+            parameters.setEndpointIdentificationAlgorithm("HTTPS");
+            socket.setSSLParameters(parameters);
+            socket.setSoTimeout(4000);
+            socket.startHandshake();
+            return LiveStream.upgrade(socket, new BufferedInputStream(socket.getInputStream()), details.address, token);
+        } catch (IOException failure) {
+            try {
+                raw.close();
+            } catch (IOException ignored) { }
+            throw failure;
+        }
     }
 
     void disconnect(String token) throws Exception {

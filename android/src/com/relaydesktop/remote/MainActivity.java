@@ -5,28 +5,34 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Canvas;
-import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
+import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
-import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.InputType;
 import android.util.Base64;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
+import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -35,6 +41,11 @@ import android.widget.Space;
 import android.widget.TextView;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -42,6 +53,7 @@ import java.util.function.Consumer;
 
 import javax.net.ssl.SSLException;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 public final class MainActivity extends Activity {
@@ -55,9 +67,11 @@ public final class MainActivity extends Activity {
     private static final int ERROR = 0xffffaab6;
     private static final int CAMERA_PERMISSION = 1;
     private static final int SCAN_REQUEST = 2;
+    private static final long INPUT_PRIORITY_MS = 160;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService network = Executors.newSingleThreadExecutor();
+    private final ExecutorService decoder = Executors.newSingleThreadExecutor();
     private final Runnable poll = this::poll;
     private ScrollView scroll;
     private LinearLayout page;
@@ -79,8 +93,14 @@ public final class MainActivity extends Activity {
         int failures;
         int frameSequence;
         boolean screenSupported = true;
+        long nextFrame;
+        int streamInputs;
         ImageView screen;
         TextView screenStatus;
+        InputPanel controls;
+        RemoteLayout remote;
+        FrameDecoder frames;
+        volatile LiveStream stream;
 
         Attempt(PairClient client, boolean internet) {
             this.client = client;
@@ -102,14 +122,46 @@ public final class MainActivity extends Activity {
     public void onStart() {
         super.onStart();
         visible = true;
-        schedule(0);
+        if (attempt != null && attempt.stream != null) attempt.stream.setForeground(true);
+        else schedule(0);
     }
 
     @Override
     public void onStop() {
         visible = false;
         ui.removeCallbacks(poll);
+        Attempt active = attempt;
+        if (active != null && active.controls != null) {
+            if (active.stream != null) active.stream.setForeground(false);
+            active.controls.pause();
+        }
         super.onStop();
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        if (attempt != null && attempt.remote != null) {
+            attempt.controls.pad.finish(false);
+            attempt.remote.zoom.resetGesture();
+            attempt.remote.placePanel();
+        }
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        if (attempt != null && attempt.remote != null) {
+            if (attempt.remote.panel != RemoteLayout.NONE) {
+                attempt.remote.selectPanel(RemoteLayout.NONE);
+                return;
+            }
+            if (attempt.remote.fullscreen) {
+                attempt.remote.setFullscreen(false);
+                return;
+            }
+        }
+        super.onBackPressed();
     }
 
     @Override
@@ -117,11 +169,13 @@ public final class MainActivity extends Activity {
         ending = true;
         closeAttempt();
         network.shutdown();
+        decoder.shutdown();
         super.onDestroy();
     }
 
     private void showStart(String error) {
         startPage(useInternet ? "Internet" : "Same Wi-Fi");
+        applySystemBars(false);
         if (useInternet) {
             heading("Pair over the internet", "Copy an invitation from Relay on your computer and paste it here.");
         } else {
@@ -238,42 +292,60 @@ public final class MainActivity extends Activity {
     }
 
     private void showConnected(Attempt active, String computer) {
-        startPage("Connected");
-        heading("Live screen", computer);
-        LinearLayout panel = card();
-        active.screenStatus = text("On your laptop, click Share screen in Relay Desktop.", 14, WHITE, true);
-        panel.addView(active.screenStatus);
-        active.screen = new ImageView(this);
-        active.screen.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        active.screen.setBackgroundColor(BACKGROUND);
-        active.screen.setContentDescription("Live screen from your computer");
-        active.screen.setVisibility(View.GONE);
-        LinearLayout.LayoutParams imageSize = new LinearLayout.LayoutParams(-1, dp(248));
-        imageSize.topMargin = dp(10);
-        panel.addView(active.screen, imageSize);
-        addButton(footer(), "Disconnect", false, ignored -> reset(null), 0);
+        active.remote = new RemoteLayout(active, computer);
+        active.frames = new FrameDecoder(decoder, ui, bitmap -> {
+            if (attempt == active && !ending && active.remote.sharing) {
+                active.screen.setImageBitmap(bitmap);
+                active.screen.setVisibility(View.VISIBLE);
+                active.remote.zoom.update();
+            }
+        });
+        setContentView(active.remote.root);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applySystemBars(boolean fullscreen) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController bars = getWindow().getDecorView().getWindowInsetsController();
+            if (bars != null) {
+                bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                if (fullscreen) bars.hide(WindowInsets.Type.systemBars());
+                else bars.show(WindowInsets.Type.systemBars());
+            }
+        } else {
+            getWindow().getDecorView().setSystemUiVisibility(fullscreen
+                    ? View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    : 0);
+        }
     }
 
     private void showFrame(Attempt active, JSONObject reply) {
+        if (!reply.optBoolean("sharing")) active.frames.clear();
+        showStatus(active, reply);
+        String frame = reply.optString("frame");
+        if (!frame.isEmpty()) {
+            active.frameSequence = reply.optInt("sequence");
+            active.frames.offer(() -> Base64.decode(frame, Base64.DEFAULT));
+        }
+    }
+
+    private void showStatus(Attempt active, JSONObject reply) {
+        active.remote.sharing = reply.optBoolean("sharing");
+        active.controls.update(reply.optJSONObject("input"), active.remote.sharing);
         if (!reply.optBoolean("sharing")) {
             active.screen.setVisibility(View.GONE);
             active.screen.setImageDrawable(null);
+            active.remote.zoom.reset();
             active.frameSequence = 0;
+            active.screenStatus.setVisibility(View.VISIBLE);
             active.screenStatus.setText(active.screenSupported
                     ? "On your laptop, click Share screen in Relay Desktop."
                     : "Update Relay Desktop on your laptop to enable live viewing.");
-            return;
+        } else {
+            active.screenStatus.setVisibility(View.GONE);
         }
-        String frame = reply.optString("frame");
-        if (!frame.isEmpty()) {
-            byte[] jpeg = Base64.decode(frame, Base64.DEFAULT);
-            Bitmap image = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
-            if (image == null) return;
-            active.screen.setImageBitmap(image);
-            active.screen.setVisibility(View.VISIBLE);
-            active.frameSequence = reply.optInt("sequence");
-        }
-        active.screenStatus.setText("Screen sharing is on");
+        active.remote.updateControls();
     }
 
     private void begin(PairClient.Details details) {
@@ -304,8 +376,23 @@ public final class MainActivity extends Activity {
         if (!visible || active == null || active.busy || active.requestId == null) {
             return;
         }
+        if (active.stream != null) {
+            if (active.streamInputs < LiveStream.INPUT_WINDOW && !active.controls.pending.isEmpty()) {
+                active.controls.send();
+            }
+            return;
+        }
         if (active.token != null) {
             String token = active.token;
+            long untilFrame = active.nextFrame - SystemClock.elapsedRealtime();
+            if (!active.controls.pending.isEmpty() && untilFrame > -INPUT_PRIORITY_MS) {
+                active.controls.send();
+                return;
+            }
+            if (untilFrame > 0) {
+                schedule(untilFrame);
+                return;
+            }
             send(active, () -> {
                 if (active.screenSupported) {
                     try {
@@ -318,8 +405,9 @@ public final class MainActivity extends Activity {
                 active.client.status(token);
                 return new JSONObject();
             }, reply -> {
+                active.nextFrame = SystemClock.elapsedRealtime() + (reply.optBoolean("sharing") ? 360 : 1300);
                 showFrame(active, reply);
-                schedule(reply.optBoolean("sharing") ? 360 : 1300);
+                resumeConnected(active);
             });
             return;
         }
@@ -336,7 +424,8 @@ public final class MainActivity extends Activity {
                     } else {
                         code = "";
                         showConnected(active, reply.optString("computer", "Linux computer"));
-                        schedule(1000);
+                        if (reply.optInt("stream") == 1) startLiveStream(active);
+                        else schedule(0);
                     }
                     break;
                 case "declined":
@@ -348,7 +437,50 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private void startLiveStream(Attempt active) {
+        active.busy = true;
+        network.execute(() -> {
+            try {
+                LiveStream stream = active.client.stream(active.token);
+                active.stream = stream;
+                ui.post(() -> {
+                    if (attempt != active || ending) return;
+                    active.busy = false;
+                    stream.start(new LiveStream.Listener() {
+                        @Override public void status(JSONObject status) {
+                            if (!status.optBoolean("sharing")) active.frames.clear();
+                            ui.post(() -> {
+                                if (attempt == active && !ending) showStatus(active, status);
+                            });
+                        }
+
+                        @Override public void frame(byte[] jpeg) {
+                            active.frames.offer(() -> jpeg);
+                        }
+
+                        @Override public void ended(Exception failure) {
+                            ui.post(() -> {
+                                if (attempt == active && !ending) onNetworkError(active, failure);
+                            });
+                        }
+                    }, visible);
+                });
+            } catch (Exception failure) {
+                ui.post(() -> {
+                    if (attempt == active && !ending) {
+                        reset("Could not open the live connection. Pair again with Relay Desktop.");
+                    }
+                });
+            }
+        });
+    }
+
     private void send(Attempt active, Callable<JSONObject> action, Consumer<JSONObject> success) {
+        send(active, action, success, error -> onNetworkError(active, error));
+    }
+
+    private void send(Attempt active, Callable<JSONObject> action, Consumer<JSONObject> success,
+                      Consumer<Exception> failure) {
         active.busy = true;
         network.execute(() -> {
             try {
@@ -364,7 +496,7 @@ public final class MainActivity extends Activity {
                 ui.post(() -> {
                     active.busy = false;
                     if (attempt == active && !ending) {
-                        onNetworkError(active, error);
+                        failure.accept(error);
                     }
                 });
             }
@@ -373,7 +505,9 @@ public final class MainActivity extends Activity {
 
     private void onNetworkError(Attempt active, Exception error) {
         if (active.screen != null) showFrame(active, new JSONObject());
-        if (error instanceof PairClient.ServerError) {
+        if (active.stream != null) {
+            reset("The live connection ended. Pair again with Relay Desktop.");
+        } else if (error instanceof PairClient.ServerError) {
             reset(error.getMessage());
         } else if (error instanceof SSLException) {
             reset(active.internet ? "The computer could not be verified. Get a new invitation from Relay."
@@ -396,10 +530,14 @@ public final class MainActivity extends Activity {
         Attempt active = attempt;
         attempt = null;
         if (active != null) {
+            if (active.controls != null) active.controls.clear();
+            if (active.frames != null) active.frames.clear();
             String token = active.token;
             network.execute(() -> {
                 try {
-                    if (token != null && !token.isEmpty()) {
+                    if (active.stream != null) {
+                        active.stream.close();
+                    } else if (token != null && !token.isEmpty()) {
                         active.client.disconnect(token);
                     } else if (active.requestId != null) {
                         active.client.cancel(active.requestId);
@@ -418,6 +556,15 @@ public final class MainActivity extends Activity {
         if (visible && attempt != null) {
             ui.postDelayed(poll, wait);
         }
+    }
+
+    private void resumeConnected(Attempt active) {
+        if (active.stream != null) {
+            if (!active.controls.pending.isEmpty()) schedule(0);
+            return;
+        }
+        schedule(active.controls.pending.isEmpty()
+                ? Math.max(0, active.nextFrame - SystemClock.elapsedRealtime()) : 0);
     }
 
     private void openScanner() {
@@ -449,11 +596,9 @@ public final class MainActivity extends Activity {
         super.onActivityResult(requestCode, result, data);
         if (requestCode == SCAN_REQUEST && data != null) {
             if (result == RESULT_OK) {
-                Uri qr = Uri.parse(data.getStringExtra("code"));
                 try {
-                    begin(new PairClient.Details(
-                            qr.getQueryParameter("address"), qr.getQueryParameter("fingerprint"), qr.getQueryParameter("code")));
-                } catch (PairClient.InvalidDetails invalid) {
+                    begin(PairClient.Details.fromQr(data.getStringExtra("code")));
+                } catch (IllegalArgumentException invalid) {
                     showStart(invalid.getMessage());
                 }
             } else if (data.hasExtra("error")) {
@@ -551,6 +696,10 @@ public final class MainActivity extends Activity {
     }
 
     private void addButton(LinearLayout parent, String label, boolean primary, View.OnClickListener action, int top) {
+        addWithTop(parent, button(label, primary, action), top);
+    }
+
+    private Button button(String label, boolean primary, View.OnClickListener action) {
         Button button = new Button(this);
         button.setText(label);
         button.setTextSize(14);
@@ -566,7 +715,7 @@ public final class MainActivity extends Activity {
         button.setBackground(new RippleDrawable(
                 ColorStateList.valueOf(primary ? 0x28151517 : 0x30ffffff), body, null));
         button.setOnClickListener(action);
-        addWithTop(parent, button, top);
+        return button;
     }
 
     private void paragraph(LinearLayout parent, String value, int top) {
@@ -608,6 +757,783 @@ public final class MainActivity extends Activity {
 
     private int dp(int size) {
         return Math.round(size * getResources().getDisplayMetrics().density);
+    }
+
+    private final class RemoteLayout {
+        static final int NONE = 0, TOUCHPAD = 1, KEYBOARD = 2;
+
+        final Attempt active;
+        final FrameLayout root = new FrameLayout(MainActivity.this);
+        final LinearLayout body = column();
+        final LinearLayout stage = column();
+        final FrameLayout media = new FrameLayout(MainActivity.this);
+        final LinearLayout toolbar = new LinearLayout(MainActivity.this);
+        final LinearLayout actions = new LinearLayout(MainActivity.this);
+        final ScrollView sheet = new ScrollView(MainActivity.this);
+        final TextView connectionStatus;
+        final ImageButton expand;
+        final Button touchpad, keyboard, reveal, hide;
+        final ScreenPointer screenPointer;
+        final ScreenZoom zoom;
+
+        int panel;
+        boolean fullscreen;
+        boolean chrome = true;
+        boolean sharing;
+        boolean ime;
+
+        RemoteLayout(Attempt active, String computer) {
+            this.active = active;
+            root.setBackgroundColor(BACKGROUND);
+            root.setFocusableInTouchMode(true);
+            media.setBackgroundColor(0xff101012);
+            active.screen = new ImageView(MainActivity.this);
+            active.screen.setContentDescription("Live screen from your computer");
+            active.screen.setVisibility(View.GONE);
+            active.screen.setOnClickListener(view -> {
+                if (fullscreen) {
+                    if (panel != NONE) selectPanel(NONE);
+                    else {
+                        chrome = !chrome;
+                        updateChrome();
+                    }
+                }
+            });
+            active.screen.setClickable(false);
+            media.addView(active.screen, new FrameLayout.LayoutParams(-1, -1));
+            active.screenStatus = text("On your laptop, click Share screen in Relay Desktop.", 15, WHITE, false);
+            active.screenStatus.setGravity(Gravity.CENTER);
+            active.screenStatus.setPadding(dp(24), dp(12), dp(24), dp(12));
+            media.addView(active.screenStatus, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
+
+            toolbar.setGravity(Gravity.CENTER_VERTICAL);
+            toolbar.setPadding(dp(12), dp(4), dp(4), dp(4));
+            toolbar.setBackgroundColor(BACKGROUND);
+            LinearLayout title = column();
+            TextView name = text(computer, 17, WHITE, true);
+            name.setMaxLines(1);
+            name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            title.addView(name);
+            connectionStatus = text("Paired", 12, MUTED, false);
+            connectionStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            title.addView(connectionStatus);
+            toolbar.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+            expand = toolbarIcon(R.drawable.fullscreen, R.string.fullscreen, () -> setFullscreen(!fullscreen));
+            toolbar.addView(expand, new LinearLayout.LayoutParams(dp(48), dp(48)));
+            ImageButton disconnect = toolbarIcon(R.drawable.disconnect, R.string.disconnect, () -> reset(null));
+            LinearLayout.LayoutParams disconnectSize = new LinearLayout.LayoutParams(dp(48), dp(48));
+            disconnectSize.setMarginStart(dp(4));
+            toolbar.addView(disconnect, disconnectSize);
+
+            actions.setBackgroundColor(BACKGROUND);
+            actions.setPadding(dp(10), dp(5), dp(10), dp(5));
+            touchpad = toolbarButton("Touchpad", () -> selectPanel(panel == TOUCHPAD ? NONE : TOUCHPAD));
+            keyboard = toolbarButton("Keyboard", () -> selectPanel(panel == KEYBOARD ? NONE : KEYBOARD));
+            actions.addView(touchpad, new LinearLayout.LayoutParams(0, -2, 1));
+            actions.addView(keyboard, new LinearLayout.LayoutParams(0, -2, 1));
+            hide = toolbarButton("Hide", () -> {
+                selectPanel(NONE);
+                chrome = false;
+                updateChrome();
+            });
+            hide.setContentDescription("Hide fullscreen controls");
+            actions.addView(hide, new LinearLayout.LayoutParams(0, -2, 1));
+            reveal = toolbarButton("⋮", () -> {
+                chrome = true;
+                updateChrome();
+            });
+            reveal.setContentDescription("Show fullscreen controls");
+
+            active.controls = new InputPanel(active);
+            screenPointer = new ScreenPointer(this);
+            zoom = new ScreenZoom(active.screen, (view, event) -> screenPointer.touch(event),
+                    () -> screenPointer.finish(false));
+            sheet.setBackgroundColor(CARD);
+            sheet.setFillViewport(false);
+            sheet.addView(active.controls.container);
+            sheet.setVisibility(View.GONE);
+            active.controls.selectPanel(NONE);
+            root.addView(body, new FrameLayout.LayoutParams(-1, -1));
+            FrameLayout.LayoutParams corner = new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.TOP | Gravity.END);
+            corner.setMargins(dp(8), dp(8), dp(8), 0);
+            root.addView(reveal, corner);
+            body.addView(stage, new LinearLayout.LayoutParams(-1, 0, 1));
+            placePanel();
+            attachChrome();
+            updateControls();
+
+            root.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> resizePanel());
+            actions.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> resizePanel());
+            if (Build.VERSION.SDK_INT >= 30) {
+                root.setOnApplyWindowInsetsListener((view, insets) -> {
+                    ime = insets.isVisible(WindowInsets.Type.ime());
+                    android.graphics.Insets edges = insets.getInsets(WindowInsets.Type.displayCutout()
+                            | WindowInsets.Type.ime() | (fullscreen ? 0 : WindowInsets.Type.systemBars()));
+                    view.setPadding(edges.left, edges.top, edges.right, edges.bottom);
+                    resizePanel();
+                    return WindowInsets.CONSUMED;
+                });
+            }
+        }
+
+        Button toolbarButton(String label, Runnable action) {
+            Button control = button(label, false, ignored -> action.run());
+            control.setPadding(dp(8), 0, dp(8), 0);
+            control.setMinWidth(dp(48));
+            control.setMinimumWidth(dp(48));
+            control.setTextSize(13);
+            return control;
+        }
+
+        ImageButton toolbarIcon(int image, int label, Runnable action) {
+            ImageButton control = new ImageButton(MainActivity.this);
+            control.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+            control.setPadding(dp(12), dp(12), dp(12), dp(12));
+            control.setBackground(new RippleDrawable(ColorStateList.valueOf(0x30ffffff), shape(CARD, 14, 0), null));
+            control.setImageTintList(new ColorStateList(
+                    new int[][] {new int[] {-android.R.attr.state_enabled}, new int[0]},
+                    new int[] {0xff77777c, WHITE}));
+            setIcon(control, image, label);
+            control.setOnClickListener(view -> action.run());
+            return control;
+        }
+
+        void setIcon(ImageButton control, int image, int label) {
+            control.setImageResource(image);
+            String description = getString(label);
+            control.setContentDescription(description);
+            control.setTooltipText(description);
+        }
+
+        boolean landscape() {
+            return getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        }
+
+        void placePanel() {
+            boolean wide = landscape();
+            stage.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams image = wide ? new LinearLayout.LayoutParams(0, -1, 1)
+                    : new LinearLayout.LayoutParams(-1, 0, 1);
+            LinearLayout.LayoutParams controls = wide ? new LinearLayout.LayoutParams(dp(280), -1)
+                    : new LinearLayout.LayoutParams(-1, dp(240));
+            if (stage.getChildCount() == 0) {
+                stage.addView(media, image);
+                stage.addView(sheet, controls);
+            } else {
+                media.setLayoutParams(image);
+                sheet.setLayoutParams(controls);
+            }
+            resizePanel();
+        }
+
+        void resizePanel() {
+            if (panel == NONE) {
+                if (stage.getPaddingBottom() != 0) stage.setPadding(0, 0, 0, 0);
+                return;
+            }
+            ViewGroup.LayoutParams params = sheet.getLayoutParams();
+            if (params == null) return;
+            if (landscape()) {
+                int availableWidth = root.getWidth() - root.getPaddingLeft() - root.getPaddingRight();
+                int width = Math.min(dp(360), Math.round(availableWidth * (ime ? .6f : .46f)));
+                if (width > 0 && params.width != width) {
+                    params.width = width;
+                    sheet.setLayoutParams(params);
+                }
+            } else {
+                int availableHeight = root.getHeight() - root.getPaddingTop() - root.getPaddingBottom()
+                        - (chrome ? toolbar.getHeight() + actions.getHeight() : 0);
+                int limit = Math.max(0, Math.round(availableHeight * (ime ? .90f : .62f)));
+                int height = Math.min(dp(panel == TOUCHPAD ? 340 : 415), limit);
+                if (height > 0 && params.height != height) {
+                    params.height = height;
+                    sheet.setLayoutParams(params);
+                }
+            }
+            int bottom = fullscreen && chrome ? actions.getHeight() : 0;
+            int top = fullscreen && chrome && landscape() ? toolbar.getHeight() : 0;
+            if (stage.getPaddingBottom() != bottom || stage.getPaddingTop() != top) {
+                stage.setPadding(0, top, 0, bottom);
+            }
+        }
+
+        void attachChrome() {
+            if (toolbar.getParent() != null) ((ViewGroup) toolbar.getParent()).removeView(toolbar);
+            if (actions.getParent() != null) ((ViewGroup) actions.getParent()).removeView(actions);
+            if (fullscreen) {
+                root.addView(toolbar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+                root.addView(actions, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+            } else {
+                body.addView(toolbar, 0, new LinearLayout.LayoutParams(-1, -2));
+                body.addView(actions, new LinearLayout.LayoutParams(-1, -2));
+            }
+            updateChrome();
+        }
+
+        void setFullscreen(boolean enabled) {
+            zoom.resetGesture();
+            fullscreen = enabled;
+            chrome = !enabled || panel != NONE || !sharing;
+            setIcon(expand, enabled ? R.drawable.fullscreen_exit : R.drawable.fullscreen,
+                    enabled ? R.string.fullscreen_exit : R.string.fullscreen);
+            active.screen.setClickable(enabled);
+            applySystemBars(fullscreen);
+            attachChrome();
+            root.requestApplyInsets();
+            updateControls();
+        }
+
+        void updateChrome() {
+            toolbar.setVisibility(chrome ? View.VISIBLE : View.GONE);
+            actions.setVisibility(chrome ? View.VISIBLE : View.GONE);
+            reveal.setVisibility(fullscreen && !chrome ? View.VISIBLE : View.GONE);
+            hide.setVisibility(fullscreen ? View.VISIBLE : View.GONE);
+            resizePanel();
+        }
+
+        void selectPanel(int selected) {
+            if (selected != NONE) zoom.resetGesture();
+            if (panel == TOUCHPAD && selected != TOUCHPAD) active.controls.pad.finish(false);
+            if (panel == KEYBOARD && selected != KEYBOARD) {
+                ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
+                        .hideSoftInputFromWindow(active.controls.draft.getWindowToken(), 0);
+                active.controls.draft.clearFocus();
+            }
+            panel = selected;
+            active.controls.selectPanel(selected);
+            sheet.setVisibility(selected == NONE ? View.GONE : View.VISIBLE);
+            if (selected != NONE) {
+                chrome = true;
+                sheet.scrollTo(0, 0);
+            }
+            touchpad.setSelected(selected == TOUCHPAD);
+            keyboard.setSelected(selected == KEYBOARD);
+            touchpad.setText(selected == TOUCHPAD ? "Hide touchpad" : "Touchpad");
+            keyboard.setText(selected == KEYBOARD ? "Hide keyboard" : "Keyboard");
+            updateChrome();
+        }
+
+        void updateControls() {
+            expand.setEnabled(sharing);
+            touchpad.setEnabled(active.controls.canPoint);
+            keyboard.setEnabled(active.controls.canType);
+            if ((panel == TOUCHPAD && !active.controls.canPoint) || (panel == KEYBOARD && !active.controls.canType)) {
+                selectPanel(NONE);
+            }
+            if (!sharing && fullscreen) setFullscreen(false);
+            active.screen.setContentDescription(fullscreen && active.controls.canPoint
+                    ? "Live screen with pointer control" : "Live screen from your computer");
+            String message = !sharing ? "Paired" : active.controls.key.isEmpty()
+                    ? active.controls.status
+                    : fullscreen && active.controls.canPoint ? (active.controls.absolute
+                        ? "Tap to click · Hold to drag" : "Swipe to move · Tap to click")
+                    : active.controls.canPoint && active.controls.canType ? "Live · Controls enabled"
+                    : active.controls.canPoint ? "Live · Touchpad enabled" : "Live · Keyboard enabled";
+            if (!message.contentEquals(connectionStatus.getText())) connectionStatus.setText(message);
+        }
+    }
+
+    private final class ScreenPointer {
+        private final RemoteLayout remote;
+        private final RectF image = new RectF();
+        private final int slop = ViewConfiguration.get(MainActivity.this).getScaledTouchSlop();
+        private final Runnable longPress = this::startDrag;
+        private final Runnable keepalive = this::keepDragging;
+        private int finger = -1;
+        private float x, y;
+        private boolean moved;
+        private boolean holding;
+
+        ScreenPointer(RemoteLayout remote) {
+            this.remote = remote;
+        }
+
+        boolean touch(MotionEvent event) {
+            InputPanel controls = remote.active.controls;
+            ImageView screen = remote.active.screen;
+            if (!remote.fullscreen || remote.panel != RemoteLayout.NONE || !controls.canPoint
+                    || screen.getDrawable() == null) {
+                finish(false);
+                return false;
+            }
+            image.set(screen.getDrawable().getBounds());
+            screen.getImageMatrix().mapRect(image);
+            image.offset(screen.getPaddingLeft(), screen.getPaddingTop());
+
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    x = event.getX();
+                    y = event.getY();
+                    if (!image.contains(x, y)) return false;
+                    finger = event.getPointerId(0);
+                    moved = false;
+                    ui.postDelayed(longPress, ViewConfiguration.getLongPressTimeout());
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    int index = event.findPointerIndex(finger);
+                    if (index < 0) return finger != -1;
+                    float nextX = event.getX(index), nextY = event.getY(index);
+                    int dx = Math.round(nextX - x), dy = Math.round(nextY - y);
+                    if (!moved && !holding && Math.hypot(dx, dy) <= slop) return true;
+                    moved = true;
+                    ui.removeCallbacks(longPress);
+                    if (image.contains(nextX, nextY)) {
+                        if (controls.absolute) controls.point("point", image, nextX, nextY);
+                        else if (dx != 0 || dy != 0) controls.queue(controls.move(dx, dy));
+                    }
+                    x = nextX;
+                    y = nextY;
+                    return true;
+                case MotionEvent.ACTION_UP:
+                    if (finger == -1) return false;
+                    x = event.getX();
+                    y = event.getY();
+                    finish(image.contains(x, y));
+                    return true;
+                case MotionEvent.ACTION_POINTER_UP:
+                    if (event.getPointerId(event.getActionIndex()) == finger) finish(false);
+                    return true;
+                case MotionEvent.ACTION_CANCEL:
+                    finish(false);
+                    return true;
+                default:
+                    return finger != -1;
+            }
+        }
+
+        private void startDrag() {
+            if (finger < 0 || moved) return;
+            InputPanel controls = remote.active.controls;
+            if (controls.absolute && !controls.point("point", image, x, y)) return;
+            holding = controls.queue(controls.action("drag-start", null, null));
+            if (holding) ui.postDelayed(keepalive, 600);
+        }
+
+        private void keepDragging() {
+            if (holding) {
+                InputPanel controls = remote.active.controls;
+                controls.queue(controls.action("drag-keepalive", null, null));
+                ui.postDelayed(keepalive, 600);
+            }
+        }
+
+        void finish(boolean tap) {
+            InputPanel controls = remote.active.controls;
+            if (holding) controls.queue(controls.action("drag-end", null, null));
+            else if (finger != -1 && tap && !moved) {
+                if (controls.absolute) controls.point("tap-point", image, x, y);
+                else controls.click("left");
+            }
+            reset();
+        }
+
+        void reset() {
+            ui.removeCallbacks(longPress);
+            ui.removeCallbacks(keepalive);
+            finger = -1;
+            holding = false;
+        }
+    }
+
+    private final class InputPanel {
+        final Attempt active;
+        final LinearLayout container;
+        final LinearLayout pointer;
+        final LinearLayout keyboard;
+        final TextView feedback;
+        final TextView textMode;
+        final EditText draft;
+        final Button sendText;
+        final Button drag;
+        final Touchpad pad;
+        final ArrayDeque<JSONObject> pending = new ArrayDeque<>();
+
+        String key = "";
+        String status = "";
+        String submittedText;
+        boolean dragArmed;
+        boolean canPoint;
+        boolean absolute;
+        boolean canType;
+
+        InputPanel(Attempt active) {
+            this.active = active;
+            container = column();
+            container.setPadding(dp(12), dp(8), dp(12), dp(12));
+            pointer = column();
+            addWithTop(container, pointer, 12);
+            pointer.addView(text("Touchpad", 16, WHITE, true));
+            paragraph(pointer, "Slide to move the cursor. Tap to click.", 4);
+            pad = new Touchpad();
+            pad.setBackground(shape(BACKGROUND, 16, LINE));
+            pad.setContentDescription("Remote touchpad. Double tap to click with TalkBack.");
+            pad.setFocusable(true);
+            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, dp(132));
+            size.topMargin = dp(8);
+            pointer.addView(pad, size);
+            row(pointer, button("Left click", false, ignored -> click("left")),
+                    button("Right click", false, ignored -> click("right")));
+            drag = button("Drag", false, ignored -> {
+                if (dragArmed) {
+                    pad.finish(false);
+                    setDrag(false);
+                } else {
+                    setDrag(true);
+                    showFeedback("Slide on the touchpad to drag. Lift your finger to release.");
+                }
+            });
+            row(pointer, drag, scrollButton(-1, "Scroll up"), scrollButton(1, "Scroll down"));
+
+            keyboard = column();
+            addWithTop(container, keyboard, 16);
+            keyboard.addView(text("Keyboard", 16, WHITE, true));
+            textMode = text("", 14, MUTED, false);
+            addWithTop(keyboard, textMode, 5);
+            draft = field(keyboard, "Text to send", "Compose text", "",
+                    InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+            draft.setSingleLine(false);
+            draft.setMinLines(2);
+            draft.setMaxLines(4);
+            sendText = button("Send", true, ignored -> submitText());
+            addWithTop(keyboard, sendText, 7);
+            row(keyboard, keyButton("Enter", "Enter"), keyButton("Backspace", "Backspace"), keyButton("Esc", "Escape"));
+            row(keyboard, keyButton("←", "Left"), keyButton("↑", "Up"),
+                    keyButton("↓", "Down"), keyButton("→", "Right"));
+
+            feedback = text("", 14, WHITE, false);
+            feedback.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            feedback.setVisibility(View.GONE);
+            addWithTop(container, feedback, 10);
+        }
+
+        void row(LinearLayout parent, Button... buttons) {
+            LinearLayout line = new LinearLayout(MainActivity.this);
+            for (Button button : buttons) {
+                LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, -1, 1);
+                if (line.getChildCount() > 0) size.leftMargin = dp(5);
+                button.setPadding(dp(4), dp(7), dp(4), dp(7));
+                line.addView(button, size);
+            }
+            addWithTop(parent, line, 5);
+        }
+
+        Button keyButton(String label, String name) {
+            Button keyButton = button(label, false, ignored -> queue(action("key", "key", name)));
+            keyButton.setContentDescription(name);
+            return keyButton;
+        }
+
+        Button scrollButton(int steps, String label) {
+            return button(label, false, ignored -> queue(action("scroll", "steps", steps)));
+        }
+
+        JSONObject action(String kind, String field, Object value) {
+            Map<String, Object> data = new HashMap<>();
+            data.put("type", kind);
+            if (field != null) data.put(field, value);
+            return new JSONObject(data);
+        }
+
+        JSONObject move(int dx, int dy) {
+            Map<String, Object> data = new HashMap<>();
+            data.put("type", "move");
+            data.put("dx", dx);
+            data.put("dy", dy);
+            return new JSONObject(data);
+        }
+
+        boolean point(String kind, RectF image, float x, float y) {
+            Map<String, Object> data = new HashMap<>();
+            data.put("type", kind);
+            data.put("x", normalized(x, image.left, image.width()));
+            data.put("y", normalized(y, image.top, image.height()));
+            return queue(new JSONObject(data));
+        }
+
+        int normalized(float value, float origin, float length) {
+            return Math.max(0, Math.min(10000, Math.round((value - origin) * 10000 / length)));
+        }
+
+        void click(String name) {
+            queue(action("click", "button", name));
+        }
+
+        void showFeedback(String message) {
+            feedback.setText(message);
+            feedback.setVisibility(message.isEmpty() ? View.GONE : View.VISIBLE);
+        }
+
+        void setDrag(boolean armed) {
+            dragArmed = armed;
+            drag.setText(armed ? "Cancel drag" : "Drag");
+        }
+
+        void update(JSONObject capabilities, boolean sharing) {
+            String nextKey = sharing && capabilities != null ? capabilities.optString("key") : "";
+            if (!key.equals(nextKey)) {
+                clear();
+                showFeedback("");
+                key = nextKey;
+            }
+            canPoint = !key.isEmpty() && capabilities.optBoolean("pointer");
+            boolean nextAbsolute = canPoint && capabilities.optBoolean("absolute");
+            if (absolute != nextAbsolute) {
+                active.remote.screenPointer.finish(false);
+                pending.removeIf(action -> "point".equals(action.optString("type"))
+                        || "tap-point".equals(action.optString("type")));
+            }
+            absolute = nextAbsolute;
+            canType = !key.isEmpty() && capabilities.optBoolean("keyboard");
+            selectPanel(active.remote.panel);
+            if (!sharing) return;
+            if (capabilities == null) {
+                status = "Update Relay Desktop on your laptop to use controls.";
+                return;
+            }
+            String message = capabilities.optString("message");
+            if (message.isEmpty()) {
+                if (key.isEmpty()) {
+                    message = "Click Enable controls on your laptop.";
+                    if ("Wayland".equals(capabilities.optString("platform"))) {
+                        message += " Approve the desktop permission dialog there.";
+                    }
+                } else if (!canPoint) {
+                    message = "This desktop granted keyboard access. Touchpad is unavailable.";
+                } else if (!canType) {
+                    message = "This desktop granted pointer access. Keyboard is unavailable.";
+                }
+            }
+            status = message;
+            if (canType) {
+                textMode.setText("keys".equals(capabilities.optString("text"))
+                        ? "Send types up to 80 ASCII characters into the focused app."
+                        : "Send changes the laptop clipboard and pastes into the focused app.");
+            }
+        }
+
+        void selectPanel(int selected) {
+            pointer.setVisibility(canPoint && selected == RemoteLayout.TOUCHPAD ? View.VISIBLE : View.GONE);
+            keyboard.setVisibility(canType && selected == RemoteLayout.KEYBOARD ? View.VISIBLE : View.GONE);
+        }
+
+        void submitText() {
+            String composed = draft.getText().toString();
+            if (composed.isEmpty() || submittedText != null) return;
+            if (composed.getBytes(StandardCharsets.UTF_8).length > 512 || composed.indexOf(0) >= 0) {
+                draft.setError("Compose up to 512 bytes of text per send.");
+                return;
+            }
+            if (queue(action("text", "text", composed))) {
+                draft.setError(null);
+                submittedText = composed;
+                sendText.setEnabled(false);
+            }
+        }
+
+        boolean queue(JSONObject item) {
+            if (!visible || key.isEmpty()) return false;
+            String kind = item.optString("type");
+            boolean motion = "move".equals(kind) || "point".equals(kind);
+            boolean empty = pending.isEmpty();
+            JSONObject last = pending.peekLast();
+            if ("point".equals(kind) && last != null && "point".equals(last.optString("type"))) {
+                pending.removeLast();
+                pending.addLast(item);
+                return true;
+            }
+            if ("move".equals(kind) && last != null && "move".equals(last.optString("type"))) {
+                int dx = last.optInt("dx") + item.optInt("dx");
+                int dy = last.optInt("dy") + item.optInt("dy");
+                if (Math.abs(dx) <= 4096 && Math.abs(dy) <= 4096) {
+                    pending.removeLast();
+                    pending.addLast(move(dx, dy));
+                    return true;
+                }
+            }
+            if (pending.size() >= 32) {
+                if ("drag-end".equals(kind)) {
+                    // Always make room for a release even if the connection is slow.
+                    pending.clear();
+                    completeText(false);
+                } else {
+                    if (!motion && !"drag-keepalive".equals(kind)) showFeedback("Wait for the laptop to catch up.");
+                    return false;
+                }
+            }
+            pending.addLast(item);
+            if (!active.busy && (!motion || empty)) schedule(motion ? 16 : 0);
+            return true;
+        }
+
+        void send() {
+            JSONArray batch = new JSONArray();
+            boolean textAction = "text".equals(pending.getFirst().optString("type"));
+            if (textAction) {
+                batch.put(pending.removeFirst());
+            } else {
+                while (batch.length() < 6 && !pending.isEmpty() && !"text".equals(pending.getFirst().optString("type"))) {
+                    batch.put(pending.removeFirst());
+                }
+            }
+            String grant = key;
+            String sentText = textAction ? submittedText : null;
+            Consumer<JSONObject> success = reply -> {
+                if (textAction && submittedText == sentText) {
+                    completeText(true);
+                    showFeedback("Text sent.");
+                }
+                resumeConnected(active);
+            };
+            Consumer<Exception> failure = error -> {
+                if (textAction && submittedText == sentText) completeText(false);
+                if (error instanceof PairClient.ServerError) {
+                    int code = ((PairClient.ServerError) error).status;
+                    if (code == 400 || code == 403 || code == 503) {
+                        if (textAction && code == 400) draft.setError(error.getMessage());
+                        showFeedback(error.getMessage());
+                        if (code == 400 && pad.holding) {
+                            pad.finish(false);
+                        }
+                        if (code == 400 && active.remote.screenPointer.holding) {
+                            active.remote.screenPointer.finish(false);
+                        }
+                        if (code != 400) {
+                            clear();
+                            active.nextFrame = 0;
+                        }
+                        resumeConnected(active);
+                        return;
+                    }
+                }
+                onNetworkError(active, error);
+            };
+            if (active.stream != null) {
+                active.streamInputs++;
+                active.stream.input(grant, batch, reply -> ui.post(() -> {
+                    active.streamInputs--;
+                    if (attempt != active || ending) return;
+                    int result = reply.optInt("status");
+                    if (result == 200) success.accept(reply);
+                    else failure.accept(new PairClient.ServerError(result, reply.optString("error")));
+                }));
+                if (active.streamInputs < LiveStream.INPUT_WINDOW) resumeConnected(active);
+            } else {
+                MainActivity.this.send(active, () -> active.client.input(active.token, grant, batch), success, failure);
+            }
+        }
+
+        void completeText(boolean sent) {
+            if (sent && submittedText != null && submittedText.contentEquals(draft.getText())) {
+                draft.setText("");
+            }
+            submittedText = null;
+            sendText.setEnabled(true);
+        }
+
+        void clear() {
+            pending.clear();
+            pad.reset();
+            if (active.remote != null) active.remote.screenPointer.reset();
+            setDrag(false);
+            completeText(false);
+        }
+
+        void pause() {
+            String grant = key;
+            boolean release = canPoint && !grant.isEmpty();
+            clear();
+            if (release && active.stream == null) {
+                JSONArray events = new JSONArray(Collections.singletonList(action("drag-end", null, null)));
+                network.execute(() -> {
+                    try {
+                        active.client.input(active.token, grant, events);
+                    } catch (Exception unreachable) {
+                        // The laptop releases the drag when its input lease expires.
+                    }
+                });
+            }
+        }
+
+        private final class Touchpad extends View {
+            final int slop = ViewConfiguration.get(MainActivity.this).getScaledTouchSlop();
+            final Runnable keepalive = this::keepHolding;
+            int finger = -1;
+            boolean moved;
+            boolean holding;
+            float x, y;
+
+            Touchpad() {
+                super(MainActivity.this);
+                setClickable(true);
+            }
+
+            @Override public boolean performClick() {
+                super.performClick();
+                click("left");
+                return true;
+            }
+
+            @Override public boolean onTouchEvent(MotionEvent event) {
+                if (!canPoint) return false;
+                switch (event.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        getParent().requestDisallowInterceptTouchEvent(true);
+                        finger = event.getPointerId(0);
+                        x = event.getX();
+                        y = event.getY();
+                        moved = false;
+                        if (dragArmed) {
+                            holding = queue(action("drag-start", null, null));
+                            if (holding) ui.postDelayed(keepalive, 600);
+                        }
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        int index = event.findPointerIndex(finger);
+                        if (index < 0) return true;
+                        int dx = Math.round(event.getX(index) - x);
+                        int dy = Math.round(event.getY(index) - y);
+                        if (!moved && !holding && Math.hypot(dx, dy) < slop) return true;
+                        moved = true;
+                        x += dx;
+                        y += dy;
+                        if (dx != 0 || dy != 0) queue(move(dx, dy));
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_POINTER_UP:
+                        if (event.getPointerId(event.getActionIndex()) == finger) finish(true);
+                        return true;
+                    case MotionEvent.ACTION_CANCEL:
+                        finish(false);
+                        return true;
+                    default:
+                        return true;
+                }
+            }
+
+            void keepHolding() {
+                if (holding) {
+                    queue(action("drag-keepalive", null, null));
+                    ui.postDelayed(keepalive, 600);
+                }
+            }
+
+            void finish(boolean tap) {
+                if (holding) queue(action("drag-end", null, null));
+                else if (finger != -1 && tap && !moved && !dragArmed) performClick();
+                if (dragArmed) {
+                    setDrag(false);
+                    showFeedback("");
+                }
+                reset();
+            }
+
+            void reset() {
+                ui.removeCallbacks(keepalive);
+                if (finger != -1) getParent().requestDisallowInterceptTouchEvent(false);
+                finger = -1;
+                holding = false;
+            }
+        }
     }
 
     private final class PairingArt extends View {

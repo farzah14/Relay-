@@ -63,13 +63,17 @@ class InternetApproval:
 class InternetPairingHandler(PairingHandler):
     protocol_version = "HTTP/1.1"
 
+    def _stream_scope(self):
+        approval = self.server.internet_approval
+        if not approval.request_id or approval.closed:
+            raise Rejected(401, "Use a valid internet invitation first.")
+        return approval.request_id
+
     def _dispatch(self, body):
         approval = self.server.internet_approval
         if self.path == "/pair/request":
             return {"request": approval.request(body.get("invite"), body.get("device"))}
-        self.request_scope = approval.request_id
-        if not self.request_scope or approval.closed:
-            raise Rejected(401, "Use a valid internet invitation first.")
+        self.request_scope = self._stream_scope()
         if self.path in ("/pair/check", "/pair/cancel"):
             if not self.server.pairing._matches(self.request_scope, body.get("request")):
                 raise Rejected(401, "The pairing request is unavailable.")

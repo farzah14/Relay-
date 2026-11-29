@@ -1,6 +1,6 @@
 [Desktop Entry]
 Name=Relay Desktop
-Comment=Pair your Android phone in your browser
+Comment=Share and control your Linux desktop from Relay on Android
 Exec=/opt/relay/Relay-Desktop
 Icon=relay-desktop
 Terminal=false

@@ -39,7 +39,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
 .lan { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); gap: 31px; align-items: center; }
 .scan { text-align: center; }
 .scan p { max-width: 310px; margin-inline: auto; }
-.qr-frame { width: min(100%, 248px); aspect-ratio: 1; margin: 0 auto 17px; display: grid; place-items: center; background: white; border-radius: 17px; overflow: hidden; padding: 8px; }
+.qr-frame { width: min(100%, 310px); aspect-ratio: 1; margin: 0 auto 17px; display: grid; place-items: center; background: white; border-radius: 17px; overflow: hidden; padding: 8px; }
 .qr-frame img { display: block; width: 100%; height: auto; }
 .qr-frame p { color: #353538; padding: 12px; }
 .manual { border-left: 1px solid var(--line); padding-left: 30px; min-width: 0; }

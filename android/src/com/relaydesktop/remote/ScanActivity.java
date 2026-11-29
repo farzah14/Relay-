@@ -7,11 +7,11 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.Camera;
-import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -20,12 +20,6 @@ import android.view.WindowInsets;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.TextView;
-
-import com.google.zxing.BinaryBitmap;
-import com.google.zxing.PlanarYUVLuminanceSource;
-import com.google.zxing.ReaderException;
-import com.google.zxing.common.HybridBinarizer;
-import com.google.zxing.qrcode.QRCodeReader;
 
 import java.io.IOException;
 import java.util.List;
@@ -36,11 +30,15 @@ import java.util.concurrent.Executors;
 public final class ScanActivity extends Activity implements SurfaceHolder.Callback {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService decoder = Executors.newSingleThreadExecutor();
+    private final QrImageDecoder qrDecoder = new QrImageDecoder();
     private FrameLayout viewfinder;
+    private TextView title;
     private SurfaceView preview;
     private Camera camera;
     private boolean running;
     private boolean surfaceReady;
+    private boolean autoFocus;
+    private long lastFocus;
 
     @Override
     public void onCreate(Bundle state) {
@@ -66,8 +64,8 @@ public final class ScanActivity extends Activity implements SurfaceHolder.Callba
                 return WindowInsets.CONSUMED;
             });
         }
-        TextView title = new TextView(this);
-        title.setText("Scan the QR code on your computer");
+        title = new TextView(this);
+        title.setText("Center the Relay QR code in the frame");
         title.setTextColor(0xfff5f4f2);
         title.setTextSize(17);
         title.setGravity(Gravity.CENTER);
@@ -140,10 +138,15 @@ public final class ScanActivity extends Activity implements SurfaceHolder.Callba
             camera = Camera.open(cameraId);
             Camera.Parameters parameters = camera.getParameters();
             List<String> focus = parameters.getSupportedFocusModes();
+            autoFocus = false;
+            lastFocus = 0;
             if (focus != null && focus.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE)) {
                 parameters.setFocusMode(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE);
             } else if (focus != null && focus.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO)) {
                 parameters.setFocusMode(Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO);
+            } else if (focus != null && focus.contains(Camera.Parameters.FOCUS_MODE_AUTO)) {
+                parameters.setFocusMode(Camera.Parameters.FOCUS_MODE_AUTO);
+                autoFocus = true;
             }
             Camera.Size selected = parameters.getPreviewSize();
             for (Camera.Size size : parameters.getSupportedPreviewSizes()) {
@@ -155,18 +158,32 @@ public final class ScanActivity extends Activity implements SurfaceHolder.Callba
             parameters.setPreviewSize(selected.width, selected.height);
             parameters.setPreviewFormat(android.graphics.ImageFormat.NV21);
             camera.setParameters(parameters);
+            int degrees = getWindowManager().getDefaultDisplay().getRotation() * 90;
             int rotation = info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT
-                    ? (360 - info.orientation) % 360 : info.orientation;
+                    ? (720 - info.orientation - degrees) % 360 : (info.orientation - degrees + 360) % 360;
             camera.setDisplayOrientation(rotation);
-            fitPreview(selected, rotation);
+            Camera.Size actual = camera.getParameters().getPreviewSize();
+            fitPreview(actual, rotation);
+            Camera active = camera;
+            viewfinder.post(() -> {
+                if (camera == active) fitPreview(actual, rotation);
+            });
+            camera.setErrorCallback((error, origin) -> {
+                if (origin == camera) cameraFailed();
+            });
             camera.setPreviewDisplay(preview.getHolder());
             camera.startPreview();
-            scanNext(camera, selected.width, selected.height);
+            scanNext(camera, actual.width, actual.height);
         } catch (RuntimeException | IOException error) {
-            releaseCamera();
-            setResult(RESULT_CANCELED, new Intent().putExtra("error", "The camera could not start. Enter the pairing details manually."));
-            finish();
+            cameraFailed();
         }
+    }
+
+    private void cameraFailed() {
+        releaseCamera();
+        setResult(RESULT_CANCELED, new Intent().putExtra("error",
+                "The camera is unavailable. Enter the pairing details manually."));
+        finish();
     }
 
     private int cameraId() {
@@ -194,45 +211,40 @@ public final class ScanActivity extends Activity implements SurfaceHolder.Callba
         if (source != camera || !running || isFinishing()) {
             return;
         }
+        if (autoFocus && (lastFocus == 0 || SystemClock.elapsedRealtime() - lastFocus > 1400)) {
+            lastFocus = SystemClock.elapsedRealtime();
+            try {
+                source.autoFocus(null);
+            } catch (RuntimeException unavailable) {
+                // Keep scanning while the driver is busy adjusting focus.
+            }
+        }
         source.setOneShotPreviewCallback((image, origin) -> {
-            if (image == null || origin != camera || !running) {
+            if (origin != camera || !running) return;
+            if (image == null || image.length < (long) width * height) {
+                ui.postDelayed(() -> scanNext(source, width, height), 100);
                 return;
             }
             decoder.execute(() -> {
-                String result = decode(image, width, height);
+                String result = qrDecoder.decode(image, width, height);
                 ui.post(() -> {
                     if (source != camera || !running || isFinishing()) {
                         return;
                     }
-                    if (result == null) {
-                        ui.postDelayed(() -> scanNext(source, width, height), 110);
-                    } else {
-                        setResult(RESULT_OK, new Intent().putExtra("code", result));
-                        finish();
+                    if (result != null) {
+                        try {
+                            PairClient.Details.fromQr(result);
+                            setResult(RESULT_OK, new Intent().putExtra("code", result));
+                            finish();
+                            return;
+                        } catch (IllegalArgumentException invalid) {
+                            title.setText("Use the QR code shown in Relay Desktop");
+                        }
                     }
+                    ui.postDelayed(() -> scanNext(source, width, height), 75);
                 });
             });
         });
-    }
-
-    private String decode(byte[] image, int width, int height) {
-        if (image.length < width * height) {
-            return null;
-        }
-        try {
-            PlanarYUVLuminanceSource luminance =
-                    new PlanarYUVLuminanceSource(image, width, height, 0, 0, width, height, false);
-            String text = new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(luminance))).getText();
-            if (text.length() < 1024) {
-                Uri uri = Uri.parse(text);
-                if ("relay".equals(uri.getScheme()) && "pair".equals(uri.getHost())) {
-                    return text;
-                }
-            }
-        } catch (ReaderException unreadable) {
-            return null;
-        }
-        return null;
     }
 
     private void releaseCamera() {

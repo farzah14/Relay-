@@ -26,6 +26,7 @@ import qrcode
 from qrcode.image.svg import SvgPathFillImage
 
 from internet import InternetConfig, InternetInvitation
+from remote_input import desktop_input
 from server import Pairing, PairingServer, Rejected, default_address, private_address
 
 
@@ -111,6 +112,7 @@ class Dashboard:
                 "pending": dict(zip(("id", "device", "connection"), pending)) if pending else None,
                 "connected": status["connected"], "relay": self.config.origin if self.config else None,
                 "sessionId": status["session_id"], "sharing": status["sharing"],
+                "input": status["input"], "inputClient": status["input_client"], "inputReady": status["input_ready"],
                 "invite": {"state": invite_status, "seconds": invite_time},
             }
 
@@ -122,7 +124,9 @@ class Dashboard:
             elif path == "/api/screen/stop":
                 self.pairing.stop_screen(body.get("key"))
             elif path == "/api/screen/frame":
-                self.pairing.publish_screen(body.get("key"), body.get("frame"))
+                return self.pairing.publish_screen(body.get("key"), body.get("frame"), body.get("source"))
+            elif path in ("/api/input/enable", "/api/input/disable"):
+                self.pairing.set_input(body.get("key"), path == "/api/input/enable")
             elif path in ("/api/approve", "/api/decline"):
                 request_id = body.get("id")
                 if (not pending or not isinstance(request_id, str) or not request_id.isascii()
@@ -165,6 +169,7 @@ class Dashboard:
                 if self.invite:
                     self.invite.close()
             elif path == "/api/stop":
+                self.pairing.disconnect()
                 self.stop.set()
             else:
                 raise Rejected(404, "This action is unavailable.")
@@ -266,7 +271,7 @@ def main():
         address = local_address()
         directory = resources.enter_context(tempfile.TemporaryDirectory(prefix="relay-browser-"))
         context, fingerprint = identity(address or "127.0.0.1", directory)
-        pairing = Pairing()
+        pairing = Pairing(input_backend=desktop_input())
         endpoint = None
         if address:
             local = resources.enter_context(PairingServer(address, 0, context, pairing))
@@ -280,7 +285,8 @@ def main():
         serve(browser, resources)
         url = f"{browser.origin}/#{dashboard.token}"
         open_browser(url)
-        while not dashboard.stop.wait(1):
+        while not dashboard.stop.wait(0.2):
+            pairing.tick()
             if time.monotonic() - dashboard.last_activity > 180:
                 break
 

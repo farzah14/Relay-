@@ -9,7 +9,6 @@ import com.neovisionaries.ws.client.WebSocketFrame;
 import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.EOFException;
 import java.io.IOException;
@@ -61,14 +60,14 @@ final class InternetTunnel implements AutoCloseable {
         output.write(payload);
         output.flush();
 
-        String reply = readLine();
+        String reply = LiveStream.readLine(input);
         if (!reply.matches("HTTP/1\\.1 [0-9]{3}( .*)?")) {
             throw new IOException("The companion returned an invalid response.");
         }
         int status = Integer.parseInt(reply.substring(9, 12));
         int length = -1;
         for (int count = 0; count < 32; count++) {
-            String header = readLine();
+            String header = LiveStream.readLine(input);
             if (header.isEmpty()) {
                 if (length < 0 || length > PairClient.responseLimit(path)) {
                     throw new IOException("The companion returned an invalid response.");
@@ -99,6 +98,8 @@ final class InternetTunnel implements AutoCloseable {
             listener.setSoTimeout(TIMEOUT);
             raw.connect(new InetSocketAddress(loopback, listener.getLocalPort()), TIMEOUT);
             bridge = listener.accept();
+            raw.setTcpNoDelay(true);
+            bridge.setTcpNoDelay(true);
             if (bridge.getPort() != raw.getLocalPort()) {
                 throw new IOException("Could not open the private internet tunnel.");
             }
@@ -170,22 +171,9 @@ final class InternetTunnel implements AutoCloseable {
         }
     }
 
-    private String readLine() throws IOException {
-        ByteArrayOutputStream line = new ByteArrayOutputStream();
-        for (int value; (value = input.read()) != -1; ) {
-            if (value == '\n') {
-                byte[] bytes = line.toByteArray();
-                if (bytes.length == 0 || bytes[bytes.length - 1] != '\r') {
-                    throw new IOException("The companion returned an invalid response.");
-                }
-                return new String(bytes, 0, bytes.length - 1, StandardCharsets.US_ASCII);
-            }
-            if (line.size() >= 4096) {
-                throw new IOException("The companion response was too large.");
-            }
-            line.write(value);
-        }
-        throw new EOFException("The internet connection ended.");
+    LiveStream stream(String token) throws IOException {
+        if (companion == null || ended) throw new EOFException("The internet connection ended.");
+        return LiveStream.upgrade(companion, input, "relay-companion", token);
     }
 
     private void endBridge() {
