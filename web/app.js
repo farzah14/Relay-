@@ -307,8 +307,8 @@ function sendFrames(current, initialCodec, h264Codec) {
       ...extra,
     };
     if (settings.displaySurface) headers["X-Relay-Surface"] = settings.displaySurface;
-    if (settings.width) headers["X-Relay-Width"] = String(settings.width);
-    if (settings.height) headers["X-Relay-Height"] = String(settings.height);
+    if (settings.width) headers["X-Relay-Width"] = String(Math.round(settings.width));
+    if (settings.height) headers["X-Relay-Height"] = String(Math.round(settings.height));
     const response = await fetch("/api/screen/frame", { method: "POST", headers, body });
     const value = await response.json();
     if (!response.ok) throw new Error(value.error || "Relay could not finish this action.");
@@ -346,6 +346,11 @@ function sendFrames(current, initialCodec, h264Codec) {
     try {
       while (!stopped && share === current && h264Outbox.length > 0) {
         const item = h264Outbox.shift();
+        if (item.bytes.byteLength > 250_000) {
+          targetBitrate = Math.max(350_000, Math.round(targetBitrate * 0.6));
+          forceKeyframe = true;
+          continue;
+        }
         const response = await uploadBinary("video/h264", item.bytes, {
           "X-Relay-Frame-Width": String(item.width),
           "X-Relay-Frame-Height": String(item.height),

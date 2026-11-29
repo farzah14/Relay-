@@ -6,7 +6,9 @@ from select import select
 from Xlib import X, Xatom, display, error
 from Xlib.protocol import event
 
-from remote_input import CONTROL, POINTER_SCALE, InputError
+from remote_input import CONTROL, KEYS, KEY_TEXT_LIMIT, POINTER_SCALE, InputError
+
+SHIFT = 0xffe1
 
 
 class X11Clipboard:
@@ -168,7 +170,36 @@ class X11Input:
     def validate_text(self, text):
         pass
 
+    def _type_ascii(self, text):
+        if len(text) > KEY_TEXT_LIMIT or any(not (" " <= char <= "~" or char == "\n") for char in text):
+            return False
+        sequence = []
+        shift_code = None
+        for char in text:
+            symbol = KEYS["Enter"] if char == "\n" else ord(char)
+            match = next(((code, index) for code, index in self.connection.keysym_to_keycodes(symbol) if index in (0, 1)), None)
+            if match is None:
+                return False
+            code, index = match
+            if index == 1 and shift_code is None:
+                shift_code = self.connection.keysym_to_keycode(SHIFT)
+                if not shift_code:
+                    return False
+            sequence.append((code, index == 1))
+        for code, shifted in sequence:
+            if shifted:
+                try:
+                    self.fake(X.KeyPress, shift_code)
+                    self.tap(code)
+                finally:
+                    self.fake(X.KeyRelease, shift_code)
+            else:
+                self.tap(code)
+        return True
+
     def text(self, text):
+        if self._type_ascii(text):
+            return
         control, v = self.keycode(CONTROL), self.keycode(ord("v"))
         try:
             if self.clipboard is None or self.clipboard.failed:

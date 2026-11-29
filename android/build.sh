@@ -19,10 +19,10 @@ mkdir "$work/classes" "$work/dex" "$work/generated"
     --java "$work/generated" --version-code 10 --version-name 0.5.4 -o "$work/unsigned.apk" "$work/resources.zip"
 mapfile -d '' sources < <(find "$project/src" "$work/generated" -name '*.java' -print0)
 if [[ -n ${RELAY_ECJ_JAR:-} ]]; then
-    java -jar "$RELAY_ECJ_JAR" -source 8 -target 8 \
+    java -jar "$RELAY_ECJ_JAR" -encoding UTF-8 -source 8 -target 8 \
         -classpath "$platform:$zxing:$websocket" -d "$work/classes" "${sources[@]}"
 else
-    javac --release 8 -classpath "$platform:$zxing:$websocket" -d "$work/classes" "${sources[@]}"
+    javac -encoding UTF-8 --release 8 -classpath "$platform:$zxing:$websocket" -d "$work/classes" "${sources[@]}"
 fi
 
 (cd "$work/classes" && zip -q -r "$work/classes.jar" .)

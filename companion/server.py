@@ -318,6 +318,10 @@ class Pairing:
                 if mime == "video/h264":
                     stream.enqueue_h264(bool(keyframe), frame_size[0], frame_size[1], data)
                 elif mime == "image/jpeg":
+                    if stream.codec != "jpeg":
+                        stream.codec = "jpeg"
+                        stream._clear_h264(request_keyframe=False)
+                        stream.last_sequence = -1
                     stream.notify()
             streaming = bool(stream and stream.foreground)
             response = {

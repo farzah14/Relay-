@@ -221,10 +221,8 @@ class WaylandInput:
                 ])
             except InputError as error:
                 raise ClipboardUnavailable() from error
-        await asyncio.gather(*(
-            self._call(REMOTE, name, "oa{sv}" + signature, [self.session, {}, *values])
-            for name, signature, values in commands
-        ))
+        for name, signature, values in commands:
+            await self._call(REMOTE, name, "oa{sv}" + signature, [self.session, {}, *values])
 
     def move(self, dx, dy):
         self._send([("NotifyPointerMotion", "dd", (float(dx), float(dy)))])
@@ -257,7 +255,8 @@ class WaylandInput:
                 raise InvalidInput("Compose up to 80 characters in this desktop’s keyboard mode.")
 
     def text(self, text):
-        if self.text_mode == "clipboard":
+        direct = len(text) <= KEY_TEXT_LIMIT and all(" " <= char <= "~" or char == "\n" for char in text)
+        if not direct and self.text_mode == "clipboard":
             try:
                 self._send([self._key(CONTROL, True), self._key(ord("v"), True),
                             self._key(ord("v"), False), self._key(CONTROL, False)], text.encode())

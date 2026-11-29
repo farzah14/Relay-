@@ -17,6 +17,8 @@ from live_stream import (
 )
 from remote_input import HOLD_SECONDS, InputError, InvalidInput
 from server import CODE_LIFETIME, MAX_INCORRECT_CODES, SESSION_LIFETIME, Pairing, PairingServer, make_identity
+from wayland_input import WaylandInput
+from x11_input import SHIFT, X11Input
 
 
 class TestInputBackend:
@@ -513,6 +515,20 @@ class PairingTests(unittest.TestCase):
         self.pairing.publish_screen_binary(share, jpeg, "image/jpeg")
         self.assertEqual(self.read_until(reader, b"F"), jpeg)
 
+    def test_browser_jpeg_fallback_streams_to_h264_capable_phone(self):
+        request = self.request_id()
+        token = self.approve(request)
+        _, reader = self.stream(token, codecs="h264,jpeg")
+        self.assertFalse(json.loads(self.read_until(reader, b"S"))["sharing"])
+        share = self.pairing.start_screen(request)
+        self.assertEqual(self.pairing.screen_codec(), "h264")
+        # Browser without WebCodecs H.264 uploads JPEG -> companion auto-switches to JPEG.
+        jpeg = b"\xff\xd8browser-jpeg\xff\xd9"
+        res = self.pairing.publish_screen_binary(share, jpeg, "image/jpeg")
+        self.assertEqual(res["codec"], "jpeg")
+        self.assertTrue(json.loads(self.read_until(reader, b"S"))["sharing"])
+        self.assertEqual(self.read_until(reader, b"F"), jpeg)
+
     def test_h264_queue_overflow_requests_keyframe_instead_of_dropping_mid_gop(self):
         request = self.request_id()
         token = self.approve(request)
@@ -547,6 +563,54 @@ class PairingTests(unittest.TestCase):
         self.assertEqual(self.read_until(reader, b"E")[H264_HEADER.size:], b"\x00\x00\x00\x01\x65idr")
         elapsed = time.monotonic() - start
         self.assertLess(elapsed, 0.12)
+
+    def test_realtime_ascii_uses_direct_keys_and_unicode_uses_clipboard(self):
+        # Wayland: ASCII in clipboard mode uses sequential NotifyKeyboardKeysym, not Ctrl+V.
+        wayland = WaylandInput()
+        wayland.text_mode = "clipboard"
+        sent = []
+        wayland._send = lambda commands, selection=None: sent.append((commands, selection))
+        wayland.text("Hi\n")
+        self.assertEqual(len(sent), 1)
+        commands, selection = sent[0]
+        self.assertIsNone(selection)
+        self.assertEqual([cmd[2] for cmd in commands], [
+            (ord("H"), 1), (ord("H"), 0),
+            (ord("i"), 1), (ord("i"), 0),
+            (0xff0d, 1), (0xff0d, 0),
+        ])
+
+        sent.clear()
+        wayland.text("Halo 😀")
+        self.assertEqual(len(sent), 1)
+        commands, selection = sent[0]
+        self.assertEqual(selection, "Halo 😀".encode())
+        self.assertEqual(len(commands), 4)
+
+        # X11: ASCII types via XTest keycodes (holding Shift for uppercase).
+        class FakeConnection:
+            def __init__(self):
+                self.mapping = {
+                    ord("a"): [(38, 0)],
+                    ord("A"): [(38, 1)],
+                    0xff0d: [(36, 0)],
+                }
+
+            def keysym_to_keycodes(self, symbol):
+                return self.mapping.get(symbol, [])
+
+            def keysym_to_keycode(self, symbol):
+                if symbol == SHIFT:
+                    return 50
+                codes = self.mapping.get(symbol, [])
+                return codes[0][0] if codes else 0
+
+        x11 = X11Input()
+        x11.connection = FakeConnection()
+        events = []
+        x11.fake = lambda event_type, detail=0, **options: events.append((event_type, detail))
+        x11.text("Aa\n")
+        self.assertEqual([detail for _, detail in events], [50, 38, 38, 50, 38, 38, 36, 36])
 
 
 if __name__ == "__main__":

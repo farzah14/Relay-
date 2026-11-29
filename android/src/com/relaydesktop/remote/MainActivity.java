@@ -20,9 +20,12 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.util.Base64;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.TextureView;
@@ -31,6 +34,9 @@ import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputConnectionWrapper;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
@@ -305,7 +311,6 @@ public final class MainActivity extends Activity {
         active.frames = new FrameDecoder(decoder, ui, bitmap -> {
             if (attempt == active && !ending && active.remote.sharing) {
                 active.h264Active = false;
-                active.videoScreen.setVisibility(View.INVISIBLE);
                 active.screen.setFrame(bitmap);
                 active.screen.setVisibility(View.VISIBLE);
                 active.remote.zoom.setFrameSize(bitmap.getWidth(), bitmap.getHeight(), false);
@@ -332,10 +337,11 @@ public final class MainActivity extends Activity {
                 if (active.stream != null) active.stream.fallbackToJpeg();
             }
         });
-        active.videoScreen.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+        TextureView.SurfaceTextureListener surfaceListener = new TextureView.SurfaceTextureListener() {
             private Surface surface;
 
             @Override public void onSurfaceTextureAvailable(SurfaceTexture st, int width, int height) {
+                if (surface != null) surface.release();
                 surface = new Surface(st);
                 active.video.setSurface(surface);
             }
@@ -352,7 +358,12 @@ public final class MainActivity extends Activity {
             }
 
             @Override public void onSurfaceTextureUpdated(SurfaceTexture st) { }
-        });
+        };
+        active.videoScreen.setSurfaceTextureListener(surfaceListener);
+        if (active.videoScreen.isAvailable()) {
+            surfaceListener.onSurfaceTextureAvailable(active.videoScreen.getSurfaceTexture(),
+                    active.videoScreen.getWidth(), active.videoScreen.getHeight());
+        }
         setContentView(active.remote.root);
     }
 
@@ -391,7 +402,6 @@ public final class MainActivity extends Activity {
         active.controls.update(reply.optJSONObject("input"), active.remote.sharing);
         if (!reply.optBoolean("sharing")) {
             active.h264Active = false;
-            active.videoScreen.setVisibility(View.INVISIBLE);
             active.screen.setVisibility(View.GONE);
             active.screen.setFrame(null);
             if (active.video != null) active.video.clear();
@@ -741,9 +751,12 @@ public final class MainActivity extends Activity {
     }
 
     private EditText field(LinearLayout parent, String label, String hint, String value, int inputType) {
+        return attachField(new EditText(this), parent, label, hint, value, inputType);
+    }
+
+    private <T extends EditText> T attachField(T input, LinearLayout parent, String label, String hint, String value, int inputType) {
         TextView caption = text(label, 12, MUTED, true);
         addWithTop(parent, caption, 13);
-        EditText input = new EditText(this);
         int fieldId = View.generateViewId();
         input.setId(fieldId);
         caption.setLabelFor(fieldId);
@@ -855,9 +868,9 @@ public final class MainActivity extends Activity {
             root.setFocusableInTouchMode(true);
             media.setBackgroundColor(0xff101012);
             active.videoScreen = new TextureView(MainActivity.this);
-            active.videoScreen.setVisibility(View.INVISIBLE);
             media.addView(active.videoScreen, new FrameLayout.LayoutParams(-1, -1));
             active.screen = new ScreenView(MainActivity.this);
+            active.screen.setBackgroundColor(0xff101012);
             active.screen.setVisibility(View.GONE);
             media.addView(active.screen, new FrameLayout.LayoutParams(-1, -1));
             media.setContentDescription("Live screen from your computer");
@@ -872,9 +885,10 @@ public final class MainActivity extends Activity {
             });
             media.setClickable(false);
             active.screenStatus = text("On your laptop, click Share screen in Relay Desktop.", 15, WHITE, false);
+            active.screenStatus.setBackgroundColor(0xff101012);
             active.screenStatus.setGravity(Gravity.CENTER);
             active.screenStatus.setPadding(dp(24), dp(12), dp(24), dp(12));
-            media.addView(active.screenStatus, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
+            media.addView(active.screenStatus, new FrameLayout.LayoutParams(-1, -1));
 
             toolbar.setGravity(Gravity.CENTER_VERTICAL);
             toolbar.setPadding(dp(12), dp(4), dp(4), dp(4));
@@ -936,11 +950,18 @@ public final class MainActivity extends Activity {
             actions.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> resizePanel());
             if (Build.VERSION.SDK_INT >= 30) {
                 root.setOnApplyWindowInsetsListener((view, insets) -> {
-                    ime = insets.isVisible(WindowInsets.Type.ime());
+                    boolean nowIme = insets.isVisible(WindowInsets.Type.ime());
+                    boolean imeClosed = ime && !nowIme;
+                    ime = nowIme;
                     android.graphics.Insets edges = insets.getInsets(WindowInsets.Type.displayCutout()
                             | WindowInsets.Type.ime() | (fullscreen ? 0 : WindowInsets.Type.systemBars()));
                     view.setPadding(edges.left, edges.top, edges.right, edges.bottom);
-                    resizePanel();
+                    updateChrome();
+                    if (imeClosed && fullscreen && panel == KEYBOARD) {
+                        ui.post(() -> {
+                            if (attempt == active && panel == KEYBOARD && !ime) selectPanel(NONE);
+                        });
+                    }
                     return WindowInsets.CONSUMED;
                 });
             }
@@ -1001,6 +1022,8 @@ public final class MainActivity extends Activity {
                 if (stage.getPaddingBottom() != 0) stage.setPadding(0, 0, 0, 0);
                 return;
             }
+            boolean compact = ime && !landscape();
+            active.controls.setCompactKeyboard(compact, fullscreen && compact);
             ViewGroup.LayoutParams params = sheet.getLayoutParams();
             if (params == null) return;
             if (landscape()) {
@@ -1011,10 +1034,13 @@ public final class MainActivity extends Activity {
                     sheet.setLayoutParams(params);
                 }
             } else {
+                boolean topBarVisible = chrome && !(fullscreen && panel == KEYBOARD);
                 int availableHeight = root.getHeight() - root.getPaddingTop() - root.getPaddingBottom()
-                        - (chrome ? toolbar.getHeight() + actions.getHeight() : 0);
-                int limit = Math.max(0, Math.round(availableHeight * (ime ? .90f : .62f)));
-                int height = Math.min(dp(panel == TOUCHPAD ? 340 : 415), limit);
+                        - (chrome ? (topBarVisible ? toolbar.getHeight() : 0) + actions.getHeight() : 0);
+                int minMedia = Math.min(dp(200), Math.round(availableHeight * .52f));
+                int limit = ime ? Math.max(dp(56), availableHeight - minMedia) : Math.round(availableHeight * .62f);
+                int maxPanel = panel == TOUCHPAD ? 340 : (compact ? (fullscreen ? 120 : 185) : 340);
+                int height = Math.min(dp(maxPanel), limit);
                 if (height > 0 && params.height != height) {
                     params.height = height;
                     sheet.setLayoutParams(params);
@@ -1054,7 +1080,8 @@ public final class MainActivity extends Activity {
         }
 
         void updateChrome() {
-            toolbar.setVisibility(chrome ? View.VISIBLE : View.GONE);
+            boolean hideFullscreenToolbar = fullscreen && panel == KEYBOARD && !landscape();
+            toolbar.setVisibility(chrome && !hideFullscreenToolbar ? View.VISIBLE : View.GONE);
             actions.setVisibility(chrome ? View.VISIBLE : View.GONE);
             reveal.setVisibility(fullscreen && !chrome ? View.VISIBLE : View.GONE);
             hide.setVisibility(fullscreen ? View.VISIBLE : View.GONE);
@@ -1081,6 +1108,15 @@ public final class MainActivity extends Activity {
             touchpad.setText(selected == TOUCHPAD ? "Hide touchpad" : "Touchpad");
             keyboard.setText(selected == KEYBOARD ? "Hide keyboard" : "Keyboard");
             updateChrome();
+            if (selected == KEYBOARD) {
+                active.controls.draft.requestFocus();
+                active.controls.draft.post(() -> {
+                    if (attempt == active && active.remote.panel == KEYBOARD) {
+                        ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
+                                .showSoftInput(active.controls.draft, InputMethodManager.SHOW_IMPLICIT);
+                    }
+                });
+            }
         }
 
         void updateControls() {
@@ -1207,16 +1243,17 @@ public final class MainActivity extends Activity {
         final LinearLayout pointer;
         final LinearLayout keyboard;
         final TextView feedback;
+        final TextView keyboardTitle;
         final TextView textMode;
-        final EditText draft;
-        final Button sendText;
+        final View keyboardLabel;
+        final LinearLayout arrowRow;
+        final LiveInput draft;
         final Button drag;
         final Touchpad pad;
         final ArrayDeque<JSONObject> pending = new ArrayDeque<>();
 
         String key = "";
         String status = "";
-        String submittedText;
         boolean dragArmed;
         boolean canPoint;
         boolean absolute;
@@ -1252,18 +1289,19 @@ public final class MainActivity extends Activity {
 
             keyboard = column();
             addWithTop(container, keyboard, 16);
-            keyboard.addView(text("Keyboard", 16, WHITE, true));
+            keyboardTitle = text("Keyboard", 16, WHITE, true);
+            keyboard.addView(keyboardTitle);
             textMode = text("", 14, MUTED, false);
             addWithTop(keyboard, textMode, 5);
-            draft = field(keyboard, "Text to send", "Compose text", "",
-                    InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+            draft = attachField(new LiveInput(), keyboard, "Text to send", "Compose text", "",
+                    InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+            keyboardLabel = keyboard.getChildAt(2);
             draft.setSingleLine(false);
-            draft.setMinLines(2);
-            draft.setMaxLines(4);
-            sendText = button("Send", true, ignored -> submitText());
-            addWithTop(keyboard, sendText, 7);
+            draft.setMinLines(1);
+            draft.setMaxLines(2);
+            draft.setMinHeight(dp(42));
             row(keyboard, keyButton("Enter", "Enter"), keyButton("Backspace", "Backspace"), keyButton("Esc", "Escape"));
-            row(keyboard, keyButton("←", "Left"), keyButton("↑", "Up"),
+            arrowRow = row(keyboard, keyButton("←", "Left"), keyButton("↑", "Up"),
                     keyButton("↓", "Down"), keyButton("→", "Right"));
 
             feedback = text("", 14, WHITE, false);
@@ -1272,7 +1310,18 @@ public final class MainActivity extends Activity {
             addWithTop(container, feedback, 10);
         }
 
-        void row(LinearLayout parent, Button... buttons) {
+        void setCompactKeyboard(boolean compact, boolean hideArrows) {
+            int headerVis = compact ? View.GONE : View.VISIBLE;
+            keyboardTitle.setVisibility(headerVis);
+            textMode.setVisibility(headerVis);
+            keyboardLabel.setVisibility(headerVis);
+            arrowRow.setVisibility(hideArrows ? View.GONE : View.VISIBLE);
+            ((LinearLayout.LayoutParams) keyboard.getLayoutParams()).topMargin = dp(compact ? 2 : 16);
+            ((LinearLayout.LayoutParams) draft.getLayoutParams()).topMargin = dp(compact ? 0 : 5);
+            container.setPadding(dp(12), dp(compact ? 4 : 8), dp(12), dp(compact ? 6 : 12));
+        }
+
+        LinearLayout row(LinearLayout parent, Button... buttons) {
             LinearLayout line = new LinearLayout(MainActivity.this);
             for (Button button : buttons) {
                 LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, -1, 1);
@@ -1281,6 +1330,7 @@ public final class MainActivity extends Activity {
                 line.addView(button, size);
             }
             addWithTop(parent, line, 5);
+            return line;
         }
 
         Button keyButton(String label, String name) {
@@ -1372,27 +1422,50 @@ public final class MainActivity extends Activity {
             status = message;
             if (canType) {
                 textMode.setText("keys".equals(capabilities.optString("text"))
-                        ? "Send types up to 80 ASCII characters into the focused app."
-                        : "Send changes the laptop clipboard and pastes into the focused app.");
+                        ? "Type below to send ASCII keys directly to the focused app."
+                        : "Type below to send keys directly to the focused app.");
             }
         }
 
         void selectPanel(int selected) {
             pointer.setVisibility(canPoint && selected == RemoteLayout.TOUCHPAD ? View.VISIBLE : View.GONE);
             keyboard.setVisibility(canType && selected == RemoteLayout.KEYBOARD ? View.VISIBLE : View.GONE);
+            if (selected != RemoteLayout.KEYBOARD) draft.resetComposing();
         }
 
-        void submitText() {
-            String composed = draft.getText().toString();
-            if (composed.isEmpty() || submittedText != null) return;
-            if (composed.getBytes(StandardCharsets.UTF_8).length > 512 || composed.indexOf(0) >= 0) {
-                draft.setError("Compose up to 512 bytes of text per send.");
-                return;
+        void sendTextRealtime(String text) {
+            if (text == null || text.isEmpty() || !canType) return;
+            text = text.replace("\r\n", "\n").replace('\r', '\n').replace("\0", "");
+            int start = 0;
+            while (start < text.length()) {
+                int nl = text.indexOf('\n', start);
+                String chunk = nl >= 0 ? text.substring(start, nl) : text.substring(start);
+                sendChunked(chunk);
+                if (nl >= 0) {
+                    queue(action("key", "key", "Enter"));
+                    start = nl + 1;
+                } else {
+                    break;
+                }
             }
-            if (queue(action("text", "text", composed))) {
-                draft.setError(null);
-                submittedText = composed;
-                sendText.setEnabled(false);
+        }
+
+        private void sendChunked(String chunk) {
+            int offset = 0;
+            while (offset < chunk.length()) {
+                int end = offset;
+                int bytes = 0;
+                while (end < chunk.length()) {
+                    int cp = chunk.codePointAt(end);
+                    int charCount = Character.charCount(cp);
+                    int utf8Bytes = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+                    if (bytes + utf8Bytes > 512) break;
+                    bytes += utf8Bytes;
+                    end += charCount;
+                }
+                if (end == offset) break;
+                queue(action("text", "text", chunk.substring(offset, end)));
+                offset = end;
             }
         }
 
@@ -1416,11 +1489,20 @@ public final class MainActivity extends Activity {
                     return true;
                 }
             }
+            if ("text".equals(kind) && last != null && "text".equals(last.optString("type"))) {
+                String prev = last.optString("text");
+                String next = item.optString("text");
+                String combined = prev + next;
+                if (combined.getBytes(StandardCharsets.UTF_8).length <= 40) {
+                    pending.removeLast();
+                    pending.addLast(action("text", "text", combined));
+                    return true;
+                }
+            }
             if (pending.size() >= 32) {
                 if ("drag-end".equals(kind)) {
                     // Always make room for a release even if the connection is slow.
                     pending.clear();
-                    completeText(false);
                 } else {
                     if (!motion && !"drag-keepalive".equals(kind)) showFeedback("Wait for the laptop to catch up.");
                     return false;
@@ -1433,29 +1515,15 @@ public final class MainActivity extends Activity {
 
         void send() {
             JSONArray batch = new JSONArray();
-            boolean textAction = "text".equals(pending.getFirst().optString("type"));
-            if (textAction) {
+            while (batch.length() < 6 && !pending.isEmpty()) {
                 batch.put(pending.removeFirst());
-            } else {
-                while (batch.length() < 6 && !pending.isEmpty() && !"text".equals(pending.getFirst().optString("type"))) {
-                    batch.put(pending.removeFirst());
-                }
             }
             String grant = key;
-            String sentText = textAction ? submittedText : null;
-            Consumer<JSONObject> success = reply -> {
-                if (textAction && submittedText == sentText) {
-                    completeText(true);
-                    showFeedback("Text sent.");
-                }
-                resumeConnected(active);
-            };
+            Consumer<JSONObject> success = reply -> resumeConnected(active);
             Consumer<Exception> failure = error -> {
-                if (textAction && submittedText == sentText) completeText(false);
                 if (error instanceof PairClient.ServerError) {
                     int code = ((PairClient.ServerError) error).status;
                     if (code == 400 || code == 403 || code == 503) {
-                        if (textAction && code == 400) draft.setError(error.getMessage());
                         showFeedback(error.getMessage());
                         if (code == 400 && pad.holding) {
                             pad.finish(false);
@@ -1488,20 +1556,12 @@ public final class MainActivity extends Activity {
             }
         }
 
-        void completeText(boolean sent) {
-            if (sent && submittedText != null && submittedText.contentEquals(draft.getText())) {
-                draft.setText("");
-            }
-            submittedText = null;
-            sendText.setEnabled(true);
-        }
-
         void clear() {
             pending.clear();
             pad.reset();
+            draft.resetComposing();
             if (active.remote != null) active.remote.screenPointer.reset();
             setDrag(false);
-            completeText(false);
         }
 
         void pause() {
@@ -1517,6 +1577,130 @@ public final class MainActivity extends Activity {
                         // The laptop releases the drag when its input lease expires.
                     }
                 });
+            }
+        }
+
+        private final class LiveInput extends EditText {
+            private String lastSynced = "";
+            private boolean syncing;
+
+            LiveInput() {
+                super(MainActivity.this);
+                setLongClickable(true);
+                addTextChangedListener(new TextWatcher() {
+                    @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+                    @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+                    @Override public void afterTextChanged(Editable s) {
+                        if (syncing) return;
+                        String next = s.toString();
+                        applyDiff(next);
+                        if (s.length() > 400) {
+                            int cut = s.length() - 200;
+                            if (Character.isLowSurrogate(s.charAt(cut))) cut++;
+                            syncing = true;
+                            s.delete(0, cut);
+                            lastSynced = s.toString();
+                            syncing = false;
+                        }
+                    }
+                });
+            }
+
+            void resetComposing() {
+                lastSynced = "";
+                if (getText() != null && getText().length() > 0) {
+                    syncing = true;
+                    getText().clear();
+                    syncing = false;
+                }
+            }
+
+            private void applyDiff(String next) {
+                int common = 0;
+                int limit = Math.min(lastSynced.length(), next.length());
+                while (common < limit) {
+                    int cpA = lastSynced.codePointAt(common);
+                    int cpB = next.codePointAt(common);
+                    if (cpA != cpB) break;
+                    common += Character.charCount(cpA);
+                }
+                int deletes = lastSynced.codePointCount(common, lastSynced.length());
+                for (int i = 0; i < deletes; i++) {
+                    queue(action("key", "key", "Backspace"));
+                }
+                if (common < next.length()) {
+                    sendTextRealtime(next.substring(common));
+                }
+                lastSynced = next;
+            }
+
+            private boolean atStart() {
+                return getSelectionStart() <= 0 && getSelectionEnd() <= 0;
+            }
+
+            private boolean handleSpecialKey(int keyCode) {
+                switch (keyCode) {
+                    case KeyEvent.KEYCODE_DEL:
+                        if (atStart()) {
+                            queue(action("key", "key", "Backspace"));
+                            return true;
+                        }
+                        return false;
+                    case KeyEvent.KEYCODE_ESCAPE:
+                        queue(action("key", "key", "Escape"));
+                        return true;
+                    case KeyEvent.KEYCODE_DPAD_LEFT:
+                        queue(action("key", "key", "Left"));
+                        return true;
+                    case KeyEvent.KEYCODE_DPAD_UP:
+                        queue(action("key", "key", "Up"));
+                        return true;
+                    case KeyEvent.KEYCODE_DPAD_DOWN:
+                        queue(action("key", "key", "Down"));
+                        return true;
+                    case KeyEvent.KEYCODE_DPAD_RIGHT:
+                        queue(action("key", "key", "Right"));
+                        return true;
+                    default:
+                        return false;
+                }
+            }
+
+            @Override public boolean onKeyDown(int keyCode, KeyEvent event) {
+                if (handleSpecialKey(keyCode)) return true;
+                return super.onKeyDown(keyCode, event);
+            }
+
+            @Override public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
+                InputConnection base = super.onCreateInputConnection(outAttrs);
+                outAttrs.imeOptions = (outAttrs.imeOptions & ~EditorInfo.IME_MASK_ACTION)
+                        | EditorInfo.IME_ACTION_NONE | EditorInfo.IME_FLAG_NO_FULLSCREEN;
+                if (base == null) return null;
+                return new InputConnectionWrapper(base, true) {
+                    @Override public boolean deleteSurroundingText(int beforeLength, int afterLength) {
+                        if (atStart() && beforeLength > 0) {
+                            for (int i = 0; i < beforeLength; i++) queue(action("key", "key", "Backspace"));
+                            return true;
+                        }
+                        return super.deleteSurroundingText(beforeLength, afterLength);
+                    }
+
+                    @Override public boolean deleteSurroundingTextInCodePoints(int beforeLength, int afterLength) {
+                        if (atStart() && beforeLength > 0) {
+                            for (int i = 0; i < beforeLength; i++) queue(action("key", "key", "Backspace"));
+                            return true;
+                        }
+                        return super.deleteSurroundingTextInCodePoints(beforeLength, afterLength);
+                    }
+
+                    @Override public boolean sendKeyEvent(KeyEvent event) {
+                        if (event != null && event.getAction() == KeyEvent.ACTION_DOWN
+                                && handleSpecialKey(event.getKeyCode())) {
+                            return true;
+                        }
+                        return super.sendKeyEvent(event);
+                    }
+                };
             }
         }
 

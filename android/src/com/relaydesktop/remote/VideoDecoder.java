@@ -241,7 +241,6 @@ final class VideoDecoder {
         if (csd[1] != null) format.setByteBuffer("csd-1", ByteBuffer.wrap(csd[1]));
         if (Build.VERSION.SDK_INT >= 30) format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
         format.setInteger(MediaFormat.KEY_PRIORITY, 0);
-        format.setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE);
         MediaCodec next = MediaCodec.createDecoderByType("video/avc");
         next.configure(format, target, null, 0);
         next.start();
@@ -257,11 +256,13 @@ final class VideoDecoder {
 
     private void drainOutputLocked() {
         int latestIndex = -1;
+        long timeoutUs = 15_000;
         while (true) {
-            int outIndex = codec.dequeueOutputBuffer(info, 0);
+            int outIndex = codec.dequeueOutputBuffer(info, timeoutUs);
             if (outIndex >= 0) {
                 if (latestIndex >= 0) codec.releaseOutputBuffer(latestIndex, false);
                 latestIndex = outIndex;
+                timeoutUs = 0;
             } else if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                 MediaFormat changed = codec.getOutputFormat();
                 int w = changed.getInteger(MediaFormat.KEY_WIDTH);
