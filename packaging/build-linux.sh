@@ -61,11 +61,17 @@ run_container_build() {
     cp "$project/packaging/desktop-build-requirements.txt" "$ctx/packaging/"
     cp "$project/packaging/Dockerfile.linux-build" "$ctx/Dockerfile"
 
+    local git_commit=""
+    if command -v git >/dev/null 2>&1; then
+        git_commit=$(git -C "$project" rev-parse HEAD 2>/dev/null || true)
+    fi
+
     local tag="relay-desktop-build:ubuntu2204"
     "$engine" build --platform linux/amd64 -t "$tag" "$ctx"
     "$engine" run --rm --platform linux/amd64 \
         -u "$(id -u):$(id -g)" \
         -e "RELAY_VERSION=$version" \
+        -e "RELAY_GIT_COMMIT=$git_commit" \
         -e "PYTHON=python3" \
         -v "$project:/src:ro" \
         -v "$output:/out" \
@@ -244,7 +250,9 @@ install -m 644 "$work/Relay-Desktop-amd64.deb" "$work/Relay-Desktop-Linux-x86_64
 
 "$python" - "$project" "$target_dir/build-metadata.json" "$version" "$mode" "$baseline_compatible" "$glibc" "$audit_json" <<'PY'
 import json
+import os
 import platform
+import shutil
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -260,7 +268,11 @@ if os_file.exists():
             os_release[k] = v.strip().strip('"')
 
 pyinstaller_ver = subprocess.run([sys.executable, "-m", "PyInstaller", "--version"], capture_output=True, text=True)
-git_rev = subprocess.run(["git", "-C", project, "rev-parse", "HEAD"], capture_output=True, text=True)
+git_commit = os.environ.get("RELAY_GIT_COMMIT", "").strip() or None
+if git_commit is None and shutil.which("git"):
+    git_rev = subprocess.run(["git", "-C", project, "rev-parse", "HEAD"], capture_output=True, text=True)
+    if git_rev.returncode == 0:
+        git_commit = git_rev.stdout.strip() or None
 
 metadata = {
     "version": version,
@@ -272,7 +284,7 @@ metadata = {
     "os_release": os_release.get("PRETTY_NAME", platform.platform()),
     "python_version": platform.python_version(),
     "pyinstaller_version": pyinstaller_ver.stdout.strip(),
-    "git_commit": git_rev.stdout.strip() if git_rev.returncode == 0 else None,
+    "git_commit": git_commit,
     "built_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     "elf_audit": json.loads(Path(audit_path).read_text()),
 }
