@@ -3,3 +3,6 @@ __pycache__/
 dist/
 *.p12
 deploy/relay.env
+
+# Keep Markdown documentation local.
+*.md

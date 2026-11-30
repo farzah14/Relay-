@@ -237,7 +237,6 @@ cat > "$desktop/Relay Desktop" <<'EOF'
 exec "$(dirname "$(readlink -f "$0")")/Relay-Desktop" "$@"
 EOF
 chmod 755 "$desktop/Relay Desktop"
-install -m 644 "$project/README.md" "$desktop/README.md"
 install -m 644 "$project/web/relay.png" "$desktop/relay-desktop.png"
 install -m 755 "$project/packaging/install.sh" "$desktop/install.sh"
 (cd "$work/portable" && zip -q -r --symlinks "$work/Relay-Desktop-Linux-x86_64.zip" Relay-Desktop)

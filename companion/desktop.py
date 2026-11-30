@@ -192,7 +192,7 @@ class Desktop:
         panel.pack(fill="both", expand=True)
         label(panel, "Pair over the internet", 20, bold=True).pack(fill="x")
         if not self.internet_config:
-            label(panel, "Configure a hosted relay to create invitations. See the setup guide in README.md.",
+            label(panel, "Configure a hosted relay to create invitations.",
                   11, color=MUTED, wraplength=380).pack(fill="x", pady=(10, 18))
             button(panel, "Close", window.destroy).pack(anchor="w")
             return
