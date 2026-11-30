@@ -78,7 +78,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y binutils dpkg-deb zip python3-venv python3-dev
+          sudo apt-get install -y binutils dpkg zip python3-venv python3-dev
 
       - name: Install Python dependencies and run tests
         run: |
