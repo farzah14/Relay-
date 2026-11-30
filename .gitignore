@@ -4,5 +4,6 @@ dist/
 *.p12
 deploy/relay.env
 
-# Keep Markdown documentation local.
+# Keep Markdown documentation local except the root README.
 *.md
+!/README.md
