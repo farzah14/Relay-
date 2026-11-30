@@ -59,25 +59,6 @@ For **Same Wi-Fi** pairing, Relay Desktop listens on an ephemeral TCP port on yo
 - Either permit incoming TCP connections on your trusted home/LAN network profile (or temporarily test with your firewall rule for the displayed port), **or**
 - Switch to the **Over the internet** tab in the dashboard, create an invitation, and connect via the hosted relay without opening any local firewall ports.
 
-## Compatibility matrix
-
-> **Status note:** Target desktop combinations below await live graphical session verification before being advertised as supported. Container startup and synthetic checks do not establish desktop compatibility and are not counted as graphical passes.
-
-| Distribution | Desktop / Session | Browser | App launch | LAN pair | Internet pair | Live screen | Touchpad & keyboard | Permission & disconnect | Status |
-|---|---|---|---|---|---|---|---|---|---|
-| Ubuntu | GNOME Wayland | Firefox | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN |
-| Ubuntu | GNOME Wayland | Chromium-based | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN |
-| Fedora | GNOME Wayland | Firefox | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN |
-| Fedora | GNOME Wayland | Chromium-based | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN |
-| Fedora | KDE Plasma Wayland | Firefox | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN |
-| Fedora | KDE Plasma Wayland | Chromium-based | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN |
-| Arch-family | KDE Plasma Wayland | Firefox | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN |
-| Arch-family | KDE Plasma Wayland | Chromium-based | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN |
-| Arch-family | Xfce X11 | Firefox | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN |
-| Arch-family | Xfce X11 | Chromium-based | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN |
-| Linux Mint | Cinnamon X11 | Firefox | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN |
-| Linux Mint | Cinnamon X11 | Chromium-based | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN |
-
 ## Compact remote keyboard
 
 Relay Desktop and Android Preview 0.8.0 add compact Tab/Delete/navigation buttons and a **More** section with one-tap editing, browser, terminal, and app-switching shortcuts. See [keyboard layout and compatibility](KEYBOARD.md).
@@ -162,7 +143,7 @@ The relay uses a single DNS name and a registration token for companions. Keep t
 2. Share the full invitation with the intended phone user. On Android, open **Over the internet**, paste the invitation, and tap **Request pairing**.
 3. On Linux, check the requesting device name and choose **Approve**. Either device can disconnect. If the connection ends, create a new invitation.
 
-The invitation can be used once and expires in five minutes. The relay requires an outward internet connection from both devices. Leave the Linux computer awake with the companion running. Saved phones and unattended reconnect are planned separately. [Internet pairing plan](INTERNET-PAIRING-PLAN.md)
+The invitation can be used once and expires in five minutes. The relay requires an outward internet connection from both devices. Leave the Linux computer awake with the companion running. Saved phones and unattended reconnect are planned separately.
 
 ## Build the Android app from source
 
@@ -208,6 +189,6 @@ bash -n packaging/build-linux.sh packaging/install.sh
 ## Verification
 
 - Current automated suite: 53 backend tests (`companion/test_*.py`, covering pairing, streaming, WebRTC signaling, shortcuts, session selection, Wayland/X11 capability probes, view-only fallback, browser launch recovery, and `install.sh` install/upgrade/recovery/uninstall), both Node browser checks (`web/test-auto-connect.cjs`, `web/test-rtc.cjs`), `desktop-file-validate`, and the isolated `Xvfb`/`XTest` check (`companion/check_x11_shortcuts.py`) pass.
-- Containerized Ubuntu 22.04 release artifact verification (`ubuntu:22.04`, `debian:13`, Fedora, Arch) and live graphical desktop/browser sessions remain `NOT_RUN` locally where Docker is inactive; see the compatibility matrix above before advertising distro support.
+- Containerized Ubuntu 22.04 release artifact verification (`ubuntu:22.04`, `debian:13`, Fedora, Arch) and live graphical desktop/browser sessions remain `NOT_RUN` locally where Docker is inactive.
 - Historical baseline (0.5.x): Relay 0.5.3 delivered about 20 fps with a changing X11 desktop over local HTTPS and the local internet relay (7.2 fps to 20 fps in a synthetic 24 KB / 120 ms ack-delay run).
 - Historical baseline (0.4.0–0.5.1): Android 9/15 runtime tests covered fullscreen/disconnect, pinch zoom, and panning; X.Org 21.1.16 (`Xvfb`) and GNOME Shell 48.7 / GNOME portal 48.0 passed synthetic and D-Bus integration checks.
