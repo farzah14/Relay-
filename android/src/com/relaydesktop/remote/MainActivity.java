@@ -106,6 +106,8 @@ public final class MainActivity extends Activity {
         int streamInputs;
         ScreenView screen;
         TextureView videoScreen;
+        TextureView rtcScreen;
+        RtcPeer rtc;
         TextView screenStatus;
         InputPanel controls;
         RemoteLayout remote;
@@ -147,6 +149,7 @@ public final class MainActivity extends Activity {
         Attempt active = attempt;
         if (active != null && active.controls != null) {
             if (active.stream != null) active.stream.setForeground(false);
+            if (active.rtc != null) active.rtc.pause();
             if (active.video != null) active.video.clear();
             active.controls.pause();
         }
@@ -506,6 +509,23 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private RtcPeer newRtcPeer(Attempt active, LiveStream stream) {
+        return new RtcPeer(MainActivity.this, ui, active.rtcScreen, stream, new RtcPeer.Listener() {
+                        public void size(int width, int height) {
+                            if (attempt != active || ending) return;
+                            active.screen.setVisibility(View.GONE);
+                            active.videoScreen.setVisibility(View.GONE);
+                            active.remote.zoom.setFrameSize(width, height, true);
+                            active.screenStatus.setText("Direct connection");
+                        }
+                        public void fallback() {
+                            if (attempt != active || ending) return;
+                            active.screenStatus.setText("Relay connection");
+                            stream.requestKeyframe();
+                        }
+                    });
+    }
+
     private void startLiveStream(Attempt active) {
         active.busy = true;
         network.execute(() -> {
@@ -515,9 +535,18 @@ public final class MainActivity extends Activity {
                 ui.post(() -> {
                     if (attempt != active || ending) return;
                     active.busy = false;
+                    if (active.internet && stream.rtcSupported) active.rtc = newRtcPeer(active, stream);
                     stream.start(new LiveStream.Listener() {
+                        @Override public void rtc(JSONObject message) {
+                            ui.post(() -> {
+                                if (attempt != active || ending || !active.internet || !stream.rtcSupported) return;
+                                if ("offer".equals(message.optString("type")) && (active.rtc == null || active.rtc.isClosed())) active.rtc = newRtcPeer(active, stream);
+                                if (active.rtc != null) active.rtc.signal(message);
+                            });
+                        }
                         @Override public void status(JSONObject status) {
                             if (!status.optBoolean("sharing")) {
+                                ui.post(() -> { if (active.rtc != null && active.rtc.started()) active.rtc.close(); });
                                 active.frames.clear();
                                 if (active.video != null) active.video.clear();
                             }
@@ -527,10 +556,12 @@ public final class MainActivity extends Activity {
                         }
 
                         @Override public void frame(byte[] jpeg, Runnable ack) {
+                            if (active.rtc != null && active.rtc.showing) { ack.run(); return; }
                             active.frames.offer(() -> jpeg, ack);
                         }
 
                         @Override public void h264(boolean keyframe, int width, int height, byte[] annexB, Runnable ack) {
+                            if (active.rtc != null && active.rtc.showing) { ack.run(); return; }
                             active.video.offer(keyframe, width, height, annexB, ack);
                         }
 
@@ -608,6 +639,7 @@ public final class MainActivity extends Activity {
         if (active != null) {
             if (active.controls != null) active.controls.clear();
             if (active.frames != null) active.frames.clear();
+            if (active.rtc != null) active.rtc.close();
             if (active.video != null) active.video.close();
             String token = active.token;
             network.execute(() -> {
@@ -869,6 +901,9 @@ public final class MainActivity extends Activity {
             media.setBackgroundColor(0xff101012);
             active.videoScreen = new TextureView(MainActivity.this);
             media.addView(active.videoScreen, new FrameLayout.LayoutParams(-1, -1));
+            active.rtcScreen = new TextureView(MainActivity.this);
+            active.rtcScreen.setVisibility(View.GONE);
+            media.addView(active.rtcScreen, new FrameLayout.LayoutParams(-1, -1));
             active.screen = new ScreenView(MainActivity.this);
             active.screen.setBackgroundColor(0xff101012);
             active.screen.setVisibility(View.GONE);
@@ -932,6 +967,7 @@ public final class MainActivity extends Activity {
             screenPointer = new ScreenPointer(this);
             zoom = new ScreenZoom(media, active.screen, active.videoScreen, (view, event) -> screenPointer.touch(event),
                     () -> screenPointer.finish(false));
+            zoom.setRtcView(active.rtcScreen);
             sheet.setBackgroundColor(CARD);
             sheet.setFillViewport(false);
             sheet.addView(active.controls.container);
@@ -1334,7 +1370,10 @@ public final class MainActivity extends Activity {
         }
 
         Button keyButton(String label, String name) {
-            Button keyButton = button(label, false, ignored -> queue(action("key", "key", name)));
+            Button keyButton = button(label, false, ignored -> {
+                if ("Enter".equals(name)) draft.submitEnter();
+                else queue(action("key", "key", name));
+            });
             keyButton.setContentDescription(name);
             return keyButton;
         }
@@ -1543,13 +1582,14 @@ public final class MainActivity extends Activity {
             };
             if (active.stream != null) {
                 active.streamInputs++;
-                active.stream.input(grant, batch, reply -> ui.post(() -> {
+                Consumer<JSONObject> completed = reply -> ui.post(() -> {
                     active.streamInputs--;
                     if (attempt != active || ending) return;
                     int result = reply.optInt("status");
                     if (result == 200) success.accept(reply);
                     else failure.accept(new PairClient.ServerError(result, reply.optString("error")));
-                }));
+                });
+                if (active.rtc == null || !active.rtc.input(grant, batch, completed)) active.stream.input(grant, batch, completed);
                 if (active.streamInputs < LiveStream.INPUT_WINDOW) resumeConnected(active);
             } else {
                 MainActivity.this.send(active, () -> active.client.input(active.token, grant, batch), success, failure);
@@ -1634,12 +1674,20 @@ public final class MainActivity extends Activity {
                 lastSynced = next;
             }
 
+            private void submitEnter() {
+                if (queue(action("key", "key", "Enter"))) resetComposing();
+            }
+
             private boolean atStart() {
                 return getSelectionStart() <= 0 && getSelectionEnd() <= 0;
             }
 
             private boolean handleSpecialKey(int keyCode) {
                 switch (keyCode) {
+                    case KeyEvent.KEYCODE_ENTER:
+                    case KeyEvent.KEYCODE_NUMPAD_ENTER:
+                        submitEnter();
+                        return true;
                     case KeyEvent.KEYCODE_DEL:
                         if (atStart()) {
                             queue(action("key", "key", "Backspace"));
@@ -1677,6 +1725,30 @@ public final class MainActivity extends Activity {
                         | EditorInfo.IME_ACTION_NONE | EditorInfo.IME_FLAG_NO_FULLSCREEN;
                 if (base == null) return null;
                 return new InputConnectionWrapper(base, true) {
+                    @Override public boolean commitText(CharSequence text, int cursorPosition) {
+                        if ("\n".contentEquals(text == null ? "" : text)
+                                || "\r\n".contentEquals(text == null ? "" : text)) {
+                            submitEnter();
+                            return true;
+                        }
+                        return super.commitText(text, cursorPosition);
+                    }
+
+                    @Override public boolean performEditorAction(int actionCode) {
+                        switch (actionCode) {
+                            case EditorInfo.IME_ACTION_UNSPECIFIED:
+                            case EditorInfo.IME_ACTION_GO:
+                            case EditorInfo.IME_ACTION_SEARCH:
+                            case EditorInfo.IME_ACTION_SEND:
+                            case EditorInfo.IME_ACTION_NEXT:
+                            case EditorInfo.IME_ACTION_DONE:
+                                submitEnter();
+                                return true;
+                            default:
+                                return super.performEditorAction(actionCode);
+                        }
+                    }
+
                     @Override public boolean deleteSurroundingText(int beforeLength, int afterLength) {
                         if (atStart() && beforeLength > 0) {
                             for (int i = 0; i < beforeLength; i++) queue(action("key", "key", "Backspace"));

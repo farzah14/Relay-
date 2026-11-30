@@ -8,6 +8,7 @@ import struct
 import threading
 import time
 from collections import deque
+from rtc_signal import RtcSignals, MAX_SIGNAL_BYTES
 
 
 UPGRADE = "relay-stream/1"
@@ -42,11 +43,13 @@ def json_packet(kind, value):
 
 
 class LiveStream:
-    def __init__(self, connection, pairing, token, scope, supports_h264=False):
+    def __init__(self, connection, pairing, token, scope, supports_h264=False, supports_rtc=False):
         self.connection = connection
         self.pairing = pairing
         self.token = token
         self.scope = scope
+        self.supports_rtc = supports_rtc
+        self.rtc = RtcSignals()
         self.codec = "h264" if supports_h264 else "jpeg"
         self.foreground = True
         self.last_received = time.monotonic()
@@ -184,6 +187,10 @@ class LiveStream:
                     pass
 
     def next_packet(self):
+        if self.supports_rtc:
+            signal = self.rtc.take(phone=True)
+            if signal is not None:
+                return json_packet(b"W", signal)
         if self.replies:
             return self.replies.popleft()
         check_screen = self._dirty or self.last_status is None or not self.video_remaining or self.connection is None
@@ -201,7 +208,7 @@ class LiveStream:
                     self.video_current = None
                 self._clear_h264(request_keyframe=True)
             return json_packet(b"S", status)
-        if not self.video_remaining and self.foreground and status and status["sharing"]:
+        if not self.video_remaining and self.foreground and not self.rtc.direct and status and status["sharing"]:
             if self.codec == "h264":
                 can_pipeline = (
                     not self.video_sent
@@ -251,7 +258,8 @@ class LiveStream:
             if ((kind == b"I" and not 0 < size <= INPUT_LIMIT)
                     or (kind in (b"P", b"C") and size != 1)
                     or (kind in (b"F", b"R") and size != 0)
-                    or kind not in (b"I", b"P", b"F", b"R", b"C")):
+                    or (kind == b"W" and (not self.supports_rtc or not 0 < size <= MAX_SIGNAL_BYTES))
+                    or kind not in (b"I", b"P", b"F", b"R", b"C", b"W")):
                 raise ValueError("Invalid live stream message.")
             end = HEADER.size + size
             if len(self.incoming) < end:
@@ -261,7 +269,9 @@ class LiveStream:
             self.last_received = time.monotonic()
             if kind not in (b"F", b"R", b"C") and len(self.replies) >= 8:
                 raise ValueError("Too many unacknowledged live messages.")
-            if kind == b"P":
+            if kind == b"W":
+                self.pairing.rtc_from_phone(self, json.loads(payload))
+            elif kind == b"P":
                 if payload not in (b"\x00", b"\x01"):
                     raise ValueError("Invalid heartbeat.")
                 self.foreground = payload == b"\x01"

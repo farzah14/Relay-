@@ -175,7 +175,7 @@ final class InternetTunnel implements AutoCloseable {
 
     LiveStream stream(String token) throws IOException {
         if (companion == null || ended) throw new EOFException("The internet connection ended.");
-        return LiveStream.upgrade(companion, input, "relay-companion", token);
+        return LiveStream.upgrade(companion, input, "relay-companion", token, true);
     }
 
     private void endBridge() {

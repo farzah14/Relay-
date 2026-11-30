@@ -25,7 +25,11 @@ async function request(path, data) {
     headers, method: data ? "POST" : "GET", body: data ? JSON.stringify(data) : undefined,
   });
   const value = await response.json();
-  if (!response.ok) throw new Error(value.error || "Relay could not finish this action.");
+  if (!response.ok) {
+    const error = new Error(value.error || "Relay could not finish this action.");
+    error.status = response.status;
+    throw error;
+  }
   return value;
 }
 
@@ -135,9 +139,18 @@ async function changeInput(enable) {
 el("enable-input").onclick = () => changeInput(true);
 el("disable-input").onclick = () => changeInput(false);
 
+function startRtc(current) {
+  if (!current || current.rtc || share !== current || !latest?.rtcClient || typeof RTCPeerConnection !== "function" || typeof RelayRtc !== "function") return;
+  current.rtc = new RelayRtc(current, request, label => {
+    if (share === current) screenControls("Your screen is visible on your paired phone. " + label + ".");
+  });
+  current.rtc.start();
+}
+
 async function refresh() {
   latest = await request("state");
   render();
+  startRtc(share);
   // One attempt per share; denial or Disable controls must never trigger a prompt loop.
   if (share?.autoInput && latest.inputReady && latest.inputClient && latest.input?.state === "disabled") {
     changeInput(true);
@@ -248,6 +261,7 @@ function stopShare(message = "Choose a screen or window to view on your phone.")
   const current = share;
   if (!current) return;
   share = undefined;
+  current.rtc?.close();
   current.stopFrames?.();
   current.stream.getTracks().forEach(track => track.stop());
   if (current.video) {
@@ -495,6 +509,16 @@ function sendFrames(current, initialCodec, h264Codec) {
   async function pump() {
     if (stopped || share !== current) return;
     const now = performance.now();
+    if (current.rtc?.direct) {
+      closeEncoder();
+      if (now - lastLeaseAt >= 1500 && !busy) {
+        busy = true;
+        try { applyFeedback(await uploadBinary("application/octet-stream", new Uint8Array(0))); }
+        catch { current.rtc.fallback(); }
+        finally { busy = false; }
+      }
+      return;
+    }
     if (useProcessor) {
       if (latestFrame && !busy && now - lastUploadAt >= interval - 3) {
         const frame = latestFrame;
@@ -615,6 +639,7 @@ async function startShare(sessionId = latest?.sessionId, approval = null) {
     }, { once: true });
     screenControls("Your screen is visible on your paired phone. Keep this page open.");
     sendFrames(current, started.codec, await h264CodecPromise);
+    startRtc(current);
   } catch {
     if (share?.stream === stream) stopShare();
     if (stream) stream.getTracks().forEach(track => track.stop());

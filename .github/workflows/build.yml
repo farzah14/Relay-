@@ -28,7 +28,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/relay-jars
-          key: relay-jars-zxing-3.5.3-nvws-2.14
+          key: relay-jars-zxing-3.5.3-nvws-2.14-webrtc-150.7871.04
 
       - name: Download Android library JARs
         if: steps.jars.outputs.cache-hit != 'true'
@@ -38,6 +38,11 @@ jobs:
             https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.3/core-3.5.3.jar
           curl -fsSL -o "$RUNNER_TEMP/relay-jars/nv-websocket-client-2.14.jar" \
             https://repo.maven.apache.org/maven2/com/neovisionaries/nv-websocket-client/2.14/nv-websocket-client-2.14.jar
+
+      - name: Download WebRTC Android AAR
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/relay-jars/webrtc.aar" \
+            https://repo.maven.apache.org/maven2/io/github/webrtc-sdk/android/150.7871.04/android-150.7871.04.aar
 
       - name: Build and sign Android APK
         env:
@@ -56,6 +61,7 @@ jobs:
           fi
           export RELAY_ZXING_JAR="$RUNNER_TEMP/relay-jars/core-3.5.3.jar"
           export RELAY_WEBSOCKET_JAR="$RUNNER_TEMP/relay-jars/nv-websocket-client-2.14.jar"
+          export RELAY_WEBRTC_AAR="$RUNNER_TEMP/relay-jars/webrtc.aar"
           export RELAY_KEYSTORE="$keystore"
           ./android/build.sh
 
@@ -79,6 +85,8 @@ jobs:
           python3 -m venv .venv
           .venv/bin/python -m pip install -r packaging/desktop-build-requirements.txt
           .venv/bin/python -m unittest discover -s companion -v
+          node web/test-auto-connect.cjs
+          node web/test-rtc.cjs
 
       - name: Build Linux installer and portable ZIP
         run: PYTHON=.venv/bin/python ./packaging/build-linux.sh

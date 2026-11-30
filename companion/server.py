@@ -126,6 +126,7 @@ class Pairing:
                 "connected": self.session.device if self.session else None,
                 "session_id": self.session.request_id if self.session else None,
                 "sharing": bool(self.session and self.session.screen_key),
+                "rtc_client": bool(self.session and self.session.stream and self.session.stream.supports_rtc),
                 "input_client": bool(self.session and self.session.input_client),
                 "input_ready": bool(self.session and self._live_screen(self.session, self.clock())),
                 "input": self._input_status(self.session),
@@ -206,6 +207,8 @@ class Pairing:
             self._end_session()
 
     def _end_session(self):
+        if self.session and self.session.stream:
+            self.session.stream.rtc.clear()
         self._disable_input()
         self.session = None
         self.approval = None
@@ -232,6 +235,8 @@ class Pairing:
             if not self.session or not self._matches(self.session.request_id, session_id):
                 raise Rejected(409, "Pair your phone before sharing a screen.")
             self._disable_input()
+            if self.session.stream:
+                self.session.stream.rtc.clear()
             self.session.screen_key = secrets.token_urlsafe(24)
             self.session.screen_frame = b""
             self.session.screen_live = False
@@ -248,6 +253,8 @@ class Pairing:
             self._expire()
             if self.session and self.session.screen_key and self._matches(self.session.screen_key, key):
                 self._disable_input()
+                if self.session.stream:
+                    self.session.stream.rtc.clear()
                 self.session.screen_key = ""
                 self.session.screen_frame = b""
                 self.session.screen_live = False
@@ -498,6 +505,60 @@ class Pairing:
         grant.close()
         grant.state, grant.message, grant.key = "failed", message, ""
 
+    def rtc_from_phone(self, stream, message):
+        with self.lock:
+            session = self._stream_session(stream)
+            if not stream.supports_rtc or not session.screen_key:
+                raise ValueError("RTC requires an active screen share.")
+            stream.rtc.send(message, phone=True)
+
+    def rtc_action(self, key, operation, body=None):
+        with self.lock:
+            self._expire()
+            session = self.session
+            if not session or not session.screen_key or not self._matches(session.screen_key, key):
+                raise Rejected(401, "The screen share ended.")
+            stream = session.stream
+            if not stream or not stream.supports_rtc:
+                raise Rejected(409, "The paired phone does not support WebRTC.")
+            if operation in ("active", "input"):
+                if not isinstance(body, dict) or body.get("generation") != stream.rtc.generation or not stream.rtc.answered:
+                    raise Rejected(409, "RTC negotiation has ended.")
+                if operation == "active":
+                    enabled = body.get("active")
+                    if type(enabled) is not bool:
+                        raise Rejected(400, "Invalid RTC state.")
+                    stream.rtc.direct = enabled
+                    stream._clear_h264(request_keyframe=not enabled)
+                    if session.input_grant:
+                        try:
+                            session.input_grant.release()
+                        except InputError as error:
+                            self._fail_input(session.input_grant, str(error))
+                    stream.notify()
+                    return {"status": "ok"}
+                sequence = body.get("id")
+                if not stream.rtc.direct or not stream.foreground or not self._live_screen(session, self.clock()):
+                    raise Rejected(403, "Direct controls are unavailable.")
+                if type(sequence) is not int or sequence <= stream.rtc.input_sequence:
+                    raise Rejected(400, "Invalid input sequence.")
+                stream.rtc.input_sequence = sequence
+                input_body = body.get("input")
+                if not isinstance(input_body, dict) or len(json.dumps(input_body).encode()) > 6144:
+                    raise Rejected(400, "Invalid direct input.")
+                self._apply_input(session, input_body)
+                return {"status": 200, "id": sequence}
+            if operation == "events":
+                return {"signals": stream.rtc.drain_browser()}
+            if operation == "signal":
+                try:
+                    stream.rtc.send(body)
+                except ValueError as error:
+                    raise Rejected(400, str(error)) from error
+                stream.notify()
+                return {"status": "ok"}
+            raise Rejected(404, "RTC action unavailable.")
+
     def input_action(self, token, request_scope, body):
         with self.lock:
             session = self._authorized_session(token, request_scope)
@@ -574,13 +635,16 @@ class PairingHandler(BaseHTTPRequestHandler):
             raise Rejected(401, "Pair with this computer first.")
         pairing = self.server.pairing
         codecs = {part.strip().lower() for part in self.headers.get("X-Relay-Codecs", "").split(",") if part.strip()}
-        stream = LiveStream(self.connection, pairing, token, self._stream_scope(), supports_h264="h264" in codecs)
+        stream = LiveStream(self.connection, pairing, token, self._stream_scope(), supports_h264="h264" in codecs,
+                            supports_rtc=self.headers.get("X-Relay-WebRTC") == "1")
         pairing.open_stream(stream)
         try:
             self.protocol_version = "HTTP/1.1"
             self.send_response(101)
             self.send_header("Connection", "Upgrade")
             self.send_header("Upgrade", UPGRADE)
+            if stream.supports_rtc:
+                self.send_header("X-Relay-WebRTC", "1")
             self.end_headers()
             self.wfile.flush()
             stream.run()

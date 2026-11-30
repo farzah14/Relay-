@@ -35,6 +35,7 @@ STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/rtc.js": ("rtc.js", "text/javascript; charset=utf-8"),
     "/frame-worker.js": ("frame-worker.js", "text/javascript; charset=utf-8"),
     "/relay.png": ("relay.png", "image/png"),
 }
@@ -113,7 +114,7 @@ class Dashboard:
                 "pending": dict(zip(("id", "device", "connection"), pending)) if pending else None,
                 "connected": status["connected"], "relay": self.config.origin if self.config else None,
                 "sessionId": status["session_id"], "sharing": status["sharing"],
-                "input": status["input"], "inputClient": status["input_client"], "inputReady": status["input_ready"],
+                "rtcClient": status["rtc_client"], "input": status["input"], "inputClient": status["input_client"], "inputReady": status["input_ready"],
                 "invite": {"state": invite_status, "seconds": invite_time,
                            "error": self.invite.error if self.invite else ""},
             }
@@ -121,6 +122,8 @@ class Dashboard:
     def action(self, path, body):
         with self.lock:
             pending = self.pairing.snapshot()["pending"]
+            if path in ("/api/rtc/signal", "/api/rtc/events", "/api/rtc/input", "/api/rtc/active"):
+                return self.pairing.rtc_action(body.get("key"), path.rsplit("/", 1)[1], body.get("signal") if path.endswith("/signal") else body)
             if path == "/api/screen/start":
                 return {
                     "key": self.pairing.start_screen(body.get("sessionId")),
@@ -266,7 +269,7 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 self.json_reply(200, result)
                 return
-            limit = 96_000 if is_frame else 4096
+            limit = 96_000 if is_frame else 65536 if self.path == "/api/rtc/signal" else 8192 if self.path == "/api/rtc/input" else 4096
             if not length.isascii() or not length.isdecimal() or len(length) > 6 or not 0 < int(length) <= limit or content_type != "application/json":
                 raise Rejected(400, "Invalid dashboard request.")
             try:

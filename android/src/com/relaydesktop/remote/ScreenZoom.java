@@ -12,6 +12,8 @@ final class ScreenZoom implements View.OnTouchListener {
     private final View container;
     private final ScreenView jpegView;
     private final TextureView videoView;
+    private TextureView rtcView;
+    void setRtcView(TextureView view) { rtcView = view; }
     private final View.OnTouchListener pointer;
     private final Runnable cancelPointer;
     private final int touchSlop;
@@ -102,6 +104,7 @@ final class ScreenZoom implements View.OnTouchListener {
             matrix.setScale(width / vw, height / vh);
             matrix.postTranslate(left, top);
             videoView.setTransform(matrix);
+            if (rtcView != null) rtcView.setTransform(matrix);
         } else {
             matrix.setScale(scale, scale);
             matrix.postTranslate(left, top);

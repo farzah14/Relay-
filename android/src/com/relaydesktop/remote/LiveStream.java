@@ -38,6 +38,7 @@ final class LiveStream implements AutoCloseable {
 
     interface Listener {
         void status(JSONObject status);
+        default void rtc(JSONObject signal) {}
         void frame(byte[] jpeg, Runnable ack);
         void h264(boolean keyframe, int width, int height, byte[] annexB, Runnable ack);
         void ended(Exception failure);
@@ -52,12 +53,21 @@ final class LiveStream implements AutoCloseable {
     private volatile long lastReceived = SystemClock.elapsedRealtime();
     private volatile Listener listener;
     private boolean foreground;
+    boolean rtcSupported;
+    void rtc(JSONObject message) {
+        byte[] bytes = message.toString().getBytes(StandardCharsets.UTF_8);
+        if (rtcSupported && bytes.length <= 65536) enqueue(() -> write('W', bytes));
+    }
 
     static LiveStream upgrade(SSLSocket socket, InputStream input, String authority, String token) throws IOException {
+        return upgrade(socket,input,authority,token,false);
+    }
+    static LiveStream upgrade(SSLSocket socket, InputStream input, String authority, String token, boolean internet) throws IOException {
         OutputStream output = socket.getOutputStream();
         String codecs = VideoDecoder.isAvailable() ? "h264,jpeg" : "jpeg";
         String request = "POST /session/stream HTTP/1.1\r\nHost: " + authority + "\r\n"
                 + "Connection: Upgrade\r\nUpgrade: " + UPGRADE + "\r\n"
+                + (internet ? "X-Relay-WebRTC: 1\r\n" : "")
                 + "X-Relay-Codecs: " + codecs + "\r\n"
                 + "Authorization: Bearer " + token + "\r\nContent-Length: 0\r\n\r\n";
         output.write(request.getBytes(StandardCharsets.US_ASCII));
@@ -66,14 +76,18 @@ final class LiveStream implements AutoCloseable {
             throw new IOException("The companion could not start the live connection.");
         }
         boolean upgraded = false;
+        boolean rtcSupported = false;
         for (int count = 0; count < 32; count++) {
             String header = readLine(input);
             if (header.isEmpty()) {
                 if (!upgraded) break;
                 socket.setSoTimeout(0);
-                return new LiveStream(socket, input, output);
+                LiveStream stream = new LiveStream(socket, input, output);
+                stream.rtcSupported = rtcSupported;
+                return stream;
             }
             if (header.equalsIgnoreCase("Upgrade: " + UPGRADE)) upgraded = true;
+            if (header.equalsIgnoreCase("X-Relay-WebRTC: 1")) rtcSupported = true;
         }
         throw new IOException("The companion returned an invalid live connection.");
     }
@@ -180,7 +194,7 @@ final class LiveStream implements AutoCloseable {
                 boolean jpegPacket = kind == 'F' || kind == 'V';
                 boolean h264Packet = kind == 'H' || kind == 'E';
                 int limit = jpegPacket ? VIDEO_CHUNK : h264Packet ? H264_CHUNK
-                        : (kind == 'S' || kind == 'A') ? MAX_STATUS : 0;
+                        : kind == 'W' && rtcSupported ? 65536 : (kind == 'S' || kind == 'A') ? MAX_STATUS : 0;
                 if (length < 1 || length > limit) throw new IOException("Invalid live message.");
                 if (jpegPacket) {
                     if (jpegLength + length > MAX_JPEG) throw new IOException("The live frame was too large.");
@@ -215,7 +229,8 @@ final class LiveStream implements AutoCloseable {
                     input.readFully(payload);
                     lastReceived = SystemClock.elapsedRealtime();
                     JSONObject value = new JSONObject(new String(payload, StandardCharsets.UTF_8));
-                    if (kind == 'S') {
+                    if (kind == 'W') { listener.rtc(value); }
+                    else if (kind == 'S') {
                         sharing = value.optBoolean("sharing");
                         if (!sharing) {
                             jpegLength = 0;

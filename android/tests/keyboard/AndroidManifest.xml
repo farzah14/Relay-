@@ -1,0 +1,1 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="relay.keyboard.test"><uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/><application android:label="Relay keyboard test"/><instrumentation android:name="relay.test.KeyboardProbe" android:targetPackage="com.relaydesktop.remote.preview"/></manifest>
