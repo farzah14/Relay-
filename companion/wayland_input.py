@@ -10,7 +10,7 @@ from dbus_next import Message, MessageType, Variant
 from dbus_next.aio import MessageBus
 from dbus_next.errors import DBusError, InvalidAddressError
 
-from remote_input import CONTROL, KEYS, KEY_TEXT_LIMIT, InputError, InvalidInput
+from remote_input import CONTROL, KEYS, KEY_TEXT_LIMIT, InputError, InvalidInput, SHORTCUTS, tap_shortcut
 
 
 PORTAL = "org.freedesktop.portal.Desktop"
@@ -245,7 +245,15 @@ class WaylandInput:
         return ("NotifyKeyboardKeysym", "iu", (symbol, int(pressed)))
 
     def key(self, symbol):
-        self._send([self._key(symbol, True), self._key(symbol, False)])
+        try:
+            self._send([self._key(symbol, True)])
+        finally:
+            self._send([self._key(symbol, False)])
+
+    def shortcut(self, name):
+        modifiers, symbol = SHORTCUTS[name]
+        tap_shortcut(modifiers, lambda value: self._send([self._key(value, True)]),
+                     lambda value: self._send([self._key(value, False)]), lambda: self.key(symbol))
 
     def validate_text(self, text):
         if self.text_mode == "keys":

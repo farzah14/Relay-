@@ -6,7 +6,7 @@ from select import select
 from Xlib import X, Xatom, display, error
 from Xlib.protocol import event
 
-from remote_input import CONTROL, KEYS, KEY_TEXT_LIMIT, POINTER_SCALE, InputError
+from remote_input import CONTROL, KEYS, KEY_TEXT_LIMIT, POINTER_SCALE, InputError, SHORTCUTS, tap_shortcut
 
 SHIFT = 0xffe1
 
@@ -166,6 +166,13 @@ class X11Input:
 
     def key(self, symbol):
         self.tap(self.keycode(symbol))
+
+    def shortcut(self, name):
+        modifiers, symbol = SHORTCUTS[name]
+        codes = [self.keycode(modifier) for modifier in modifiers]
+        code = self.keycode(symbol)
+        tap_shortcut(codes, lambda value: self.fake(X.KeyPress, value),
+                     lambda value: self.fake(X.KeyRelease, value), lambda: self.tap(code))
 
     def validate_text(self, text):
         pass

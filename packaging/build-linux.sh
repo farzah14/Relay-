@@ -2,7 +2,7 @@
 set -euo pipefail
 
 project=$(cd "$(dirname "$0")/.." && pwd)
-version=0.7.0
+version=0.8.0
 output=$(realpath -m "${1:-$project/dist}")
 python=${PYTHON:-python3}
 work=$(mktemp -d)

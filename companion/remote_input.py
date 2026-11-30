@@ -10,9 +10,40 @@ TEXT_BYTES = 512
 KEY_TEXT_LIMIT = 80
 KEYS = {
     "Enter": 0xff0d, "Backspace": 0xff08, "Escape": 0xff1b,
+    "Tab": 0xff09, "Delete": 0xffff, "Home": 0xff50, "End": 0xff57,
+    "PageUp": 0xff55, "PageDown": 0xff56,
     "Left": 0xff51, "Up": 0xff52, "Right": 0xff53, "Down": 0xff54,
 }
 CONTROL = 0xffe3
+SHIFT = 0xffe1
+ALT = 0xffe9
+SHORTCUTS = {
+    "copy": ((CONTROL,), ord("c")), "paste": ((CONTROL,), ord("v")),
+    "select-all": ((CONTROL,), ord("a")), "undo": ((CONTROL,), ord("z")),
+    "redo": ((CONTROL, SHIFT), ord("z")), "save": ((CONTROL,), ord("s")),
+    "find": ((CONTROL,), ord("f")), "address": ((CONTROL,), ord("l")),
+    "switch-app": ((ALT,), KEYS["Tab"]), "paste-terminal": ((CONTROL, SHIFT), ord("v")),
+}
+
+
+def tap_shortcut(modifiers, press, release, tap):
+    """Always attempt every modifier release, even after partial injection failure."""
+    pressed = []
+    try:
+        for modifier in modifiers:
+            pressed.append(modifier)
+            press(modifier)
+        tap()
+    finally:
+        failure = None
+        for modifier in reversed(pressed):
+            try:
+                release(modifier)
+            except InputError as error:
+                failure = error
+        if failure:
+            raise failure
+
 
 
 class InputError(Exception):
@@ -69,6 +100,11 @@ def parse_actions(actions):
             if isinstance(key, str) and key in KEYS:
                 parsed.append((kind, KEYS[key]))
                 continue
+        elif kind == "shortcut":
+            name = action.get("name")
+            if isinstance(name, str) and name in SHORTCUTS:
+                parsed.append((kind, name))
+                continue
         elif kind == "text":
             value = action.get("text")
             if isinstance(value, str) and "\0" not in value:
@@ -100,6 +136,8 @@ class InputGrant:
             "state": self.state, "message": self.message, "platform": self.backend.platform,
             "pointer": enabled and self.backend.pointer, "keyboard": enabled and self.backend.keyboard,
             "text": self.backend.text_mode if enabled else "",
+            "keys": list(KEYS) if enabled and self.backend.keyboard else [],
+            "shortcuts": list(SHORTCUTS) if enabled and self.backend.keyboard and callable(getattr(self.backend, "shortcut", None)) else [],
         }
         if phone and enabled:
             result["key"] = self.key
@@ -109,9 +147,11 @@ class InputGrant:
         # Check the whole batch before injecting anything.
         held = self.held_until is not None
         for kind, *values in actions:
-            if kind in ("text", "key"):
+            if kind in ("text", "key", "shortcut"):
                 if not self.backend.keyboard:
                     raise InvalidInput("The laptop did not grant keyboard access.")
+                if kind == "shortcut" and not callable(getattr(self.backend, "shortcut", None)):
+                    raise InvalidInput("This desktop does not support shortcuts.")
                 if kind == "text":
                     self.backend.validate_text(values[0])
             elif not self.backend.pointer:

@@ -45,7 +45,7 @@ tree.write(sys.argv[2],encoding='utf-8',xml_declaration=True)
 MANIFEST
 fi
 "$tools/aapt2" link -I "$platform" --manifest "$manifest" --custom-package com.relaydesktop.remote -A "$project/assets" \
-    --java "$work/generated" --version-code 12 --version-name 0.7.1 -o "$work/unsigned.apk" "$work/resources.zip"
+    --java "$work/generated" --version-code 13 --version-name 0.8.0 -o "$work/unsigned.apk" "$work/resources.zip"
 mapfile -d '' sources < <(find "$project/src" "$work/generated" -name '*.java' -print0)
 if [[ -n ${RELAY_ECJ_JAR:-} ]]; then
     java -jar "$RELAY_ECJ_JAR" -encoding UTF-8 -source 8 -target 8 \

@@ -41,6 +41,7 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.GridLayout;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -1058,7 +1059,7 @@ public final class MainActivity extends Activity {
                 if (stage.getPaddingBottom() != 0) stage.setPadding(0, 0, 0, 0);
                 return;
             }
-            boolean compact = ime && !landscape();
+            boolean compact = ime;
             active.controls.setCompactKeyboard(compact, fullscreen && compact);
             ViewGroup.LayoutParams params = sheet.getLayoutParams();
             if (params == null) return;
@@ -1082,8 +1083,8 @@ public final class MainActivity extends Activity {
                     sheet.setLayoutParams(params);
                 }
             }
-            int bottom = fullscreen && chrome ? actions.getHeight() : 0;
-            int top = fullscreen && chrome && landscape() ? toolbar.getHeight() : 0;
+            int bottom = fullscreen && actions.getVisibility() == View.VISIBLE ? actions.getHeight() : 0;
+            int top = fullscreen && toolbar.getVisibility() == View.VISIBLE && landscape() ? toolbar.getHeight() : 0;
             if (stage.getPaddingBottom() != bottom || stage.getPaddingTop() != top) {
                 stage.setPadding(0, top, 0, bottom);
             }
@@ -1116,9 +1117,10 @@ public final class MainActivity extends Activity {
         }
 
         void updateChrome() {
+            boolean landscapeKeyboard = ime && landscape() && panel == KEYBOARD;
             boolean hideFullscreenToolbar = fullscreen && panel == KEYBOARD && !landscape();
-            toolbar.setVisibility(chrome && !hideFullscreenToolbar ? View.VISIBLE : View.GONE);
-            actions.setVisibility(chrome ? View.VISIBLE : View.GONE);
+            toolbar.setVisibility(chrome && !hideFullscreenToolbar && !landscapeKeyboard ? View.VISIBLE : View.GONE);
+            actions.setVisibility(chrome && !landscapeKeyboard ? View.VISIBLE : View.GONE);
             reveal.setVisibility(fullscreen && !chrome ? View.VISIBLE : View.GONE);
             hide.setVisibility(fullscreen ? View.VISIBLE : View.GONE);
             resizePanel();
@@ -1282,7 +1284,11 @@ public final class MainActivity extends Activity {
         final TextView keyboardTitle;
         final TextView textMode;
         final View keyboardLabel;
-        final LinearLayout arrowRow;
+        final GridLayout primaryKeys;
+        final LinearLayout extraKeys;
+        final Button moreKeys;
+        final Map<Button, String> requiredKeys = new HashMap<>();
+        final Map<Button, String> requiredShortcuts = new HashMap<>();
         final LiveInput draft;
         final Button drag;
         final Touchpad pad;
@@ -1336,9 +1342,27 @@ public final class MainActivity extends Activity {
             draft.setMinLines(1);
             draft.setMaxLines(2);
             draft.setMinHeight(dp(42));
-            row(keyboard, keyButton("Enter", "Enter"), keyButton("Backspace", "Backspace"), keyButton("Esc", "Escape"));
-            arrowRow = row(keyboard, keyButton("←", "Left"), keyButton("↑", "Up"),
-                    keyButton("↓", "Down"), keyButton("→", "Right"));
+            extraKeys = column();
+            moreKeys = keyboardButton("More", "More keyboard keys", ignored -> {
+                boolean expanded = extraKeys.getVisibility() != View.VISIBLE;
+                extraKeys.setVisibility(expanded ? View.VISIBLE : View.GONE);
+                ((Button) ignored).setText(expanded ? "Less" : "More");
+                ignored.setContentDescription(expanded ? "Fewer keyboard keys" : "More keyboard keys");
+            });
+            primaryKeys = keyGrid(keyboard, 5, 48,
+                    keyButton("Esc", "Escape"), keyButton("Tab", "Tab"), keyButton("Del", "Delete"),
+                    keyButton("⌫", "Backspace"), keyButton("Enter", "Enter"),
+                    keyButton("←", "Left"), keyButton("↑", "Up"), keyButton("↓", "Down"), keyButton("→", "Right"), moreKeys);
+            keyboard.addView(extraKeys);
+            keyGrid(extraKeys, 4, 48, keyButton("Home", "Home"), keyButton("End", "End"),
+                    keyButton("PgUp", "PageUp"), keyButton("PgDn", "PageDown"));
+            keyGrid(extraKeys, 3, 80,
+                    shortcutButton("Copy", "Ctrl+C", "copy"), shortcutButton("Paste", "Ctrl+V", "paste"),
+                    shortcutButton("Select all", "Ctrl+A", "select-all"), shortcutButton("Undo", "Ctrl+Z", "undo"),
+                    shortcutButton("Redo", "Ctrl+Shift+Z", "redo"), shortcutButton("Save", "Ctrl+S", "save"),
+                    shortcutButton("Find", "Ctrl+F", "find"), shortcutButton("Address", "Ctrl+L", "address"),
+                    shortcutButton("Switch", "Alt+Tab", "switch-app"), shortcutButton("Paste T.", "Ctrl+Shift+V", "paste-terminal"));
+            extraKeys.setVisibility(View.GONE);
 
             feedback = text("", 14, WHITE, false);
             feedback.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -1351,7 +1375,7 @@ public final class MainActivity extends Activity {
             keyboardTitle.setVisibility(headerVis);
             textMode.setVisibility(headerVis);
             keyboardLabel.setVisibility(headerVis);
-            arrowRow.setVisibility(hideArrows ? View.GONE : View.VISIBLE);
+            // Keep navigation and More available even when the mobile IME is open.
             ((LinearLayout.LayoutParams) keyboard.getLayoutParams()).topMargin = dp(compact ? 2 : 16);
             ((LinearLayout.LayoutParams) draft.getLayoutParams()).topMargin = dp(compact ? 0 : 5);
             container.setPadding(dp(12), dp(compact ? 4 : 8), dp(12), dp(compact ? 6 : 12));
@@ -1369,13 +1393,101 @@ public final class MainActivity extends Activity {
             return line;
         }
 
+        Button keyboardButton(String label, String description, View.OnClickListener action) {
+            Button key = button(label, false, action);
+            key.setTextSize(12);
+            key.setMinHeight(0); key.setMinimumHeight(0);
+            key.setMinWidth(0); key.setMinimumWidth(0);
+            key.setPadding(dp(2), 0, dp(2), 0);
+            key.setSingleLine(true);
+            key.setFocusable(false);
+            key.setContentDescription(description);
+            key.setTooltipText(description);
+            return key;
+        }
+
+        GridLayout keyGrid(LinearLayout parent, int maximumColumns, int minimumWidth, Button... keys) {
+            GridLayout grid = new GridLayout(MainActivity.this);
+            grid.setColumnCount(maximumColumns);
+            for (Button key : keys) {
+                FrameLayout cell = new FrameLayout(MainActivity.this);
+                cell.setMinimumWidth(dp(minimumWidth));
+                cell.setContentDescription(key.getContentDescription());
+                cell.setOnClickListener(ignored -> { if (key.isEnabled()) key.performClick(); });
+                cell.setFocusable(false);
+                cell.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+                    @Override public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
+                        super.onInitializeAccessibilityNodeInfo(host, info);
+                        info.setClassName(Button.class.getName());
+                        info.setText(key.getText());
+                        info.setContentDescription(key.getContentDescription());
+                    }
+                });
+                key.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                cell.addView(key, new FrameLayout.LayoutParams(-1, dp(36), Gravity.CENTER));
+                GridLayout.LayoutParams size = new GridLayout.LayoutParams();
+                size.width = 0; size.height = dp(48);
+                size.columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f);
+                size.setMargins(dp(2), 0, dp(2), 0);
+                grid.addView(cell, size);
+            }
+            grid.addOnLayoutChangeListener((view, l, t, r, b, ol, ot, or, ob) -> {
+                int columns = Math.max(1, Math.min(maximumColumns, (r - l) / dp(minimumWidth + 4)));
+                if (columns != grid.getColumnCount()) {
+                    for (int i = 0; i < grid.getChildCount(); i++) {
+                        GridLayout.LayoutParams size = (GridLayout.LayoutParams) grid.getChildAt(i).getLayoutParams();
+                        size.columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f);
+                        size.rowSpec = GridLayout.spec(GridLayout.UNDEFINED);
+                        grid.getChildAt(i).setLayoutParams(size);
+                    }
+                    grid.setColumnCount(columns);
+                }
+            });
+            addWithTop(parent, grid, 4);
+            return grid;
+        }
+
         Button keyButton(String label, String name) {
-            Button keyButton = button(label, false, ignored -> {
+            Button key = keyboardButton(label, name, ignored -> {
                 if ("Enter".equals(name)) draft.submitEnter();
                 else queue(action("key", "key", name));
             });
-            keyButton.setContentDescription(name);
-            return keyButton;
+            requiredKeys.put(key, name);
+            return key;
+        }
+
+        Button shortcutButton(String label, String combination, String name) {
+            Button key = keyboardButton(label, label + " (" + combination + ")", ignored -> queue(action("shortcut", "name", name)));
+            requiredShortcuts.put(key, name);
+            return key;
+        }
+
+        boolean supported(JSONArray values, String name) {
+            if (values == null) return false;
+            for (int i = 0; i < values.length(); i++) if (name.equals(values.optString(i))) return true;
+            return false;
+        }
+
+        void updateKeyboardCapabilities(JSONObject capabilities) {
+            JSONArray keys = capabilities == null ? null : capabilities.optJSONArray("keys");
+            JSONArray shortcuts = capabilities == null ? null : capabilities.optJSONArray("shortcuts");
+            for (Map.Entry<Button,String> entry : requiredKeys.entrySet()) {
+                String name = entry.getValue();
+                boolean legacy = "Enter".equals(name) || "Backspace".equals(name) || "Escape".equals(name)
+                        || "Left".equals(name) || "Right".equals(name) || "Up".equals(name) || "Down".equals(name);
+                setKeyboardEnabled(entry.getKey(), canType && (keys == null ? legacy : supported(keys, name)));
+            }
+            for (Map.Entry<Button,String> entry : requiredShortcuts.entrySet())
+                setKeyboardEnabled(entry.getKey(), canType && supported(shortcuts, entry.getValue()));
+        }
+
+        void setKeyboardEnabled(Button button, boolean enabled) {
+            button.setEnabled(enabled);
+            if (button.getParent() instanceof View) {
+                View cell = (View) button.getParent();
+                cell.setEnabled(enabled);
+                cell.setAlpha(enabled ? 1f : .4f);
+            }
         }
 
         Button scrollButton(int steps, String label) {
@@ -1439,6 +1551,7 @@ public final class MainActivity extends Activity {
             }
             absolute = nextAbsolute;
             canType = !key.isEmpty() && capabilities.optBoolean("keyboard");
+            updateKeyboardCapabilities(capabilities);
             selectPanel(active.remote.panel);
             if (!sharing) return;
             if (capabilities == null) {
@@ -1469,7 +1582,12 @@ public final class MainActivity extends Activity {
         void selectPanel(int selected) {
             pointer.setVisibility(canPoint && selected == RemoteLayout.TOUCHPAD ? View.VISIBLE : View.GONE);
             keyboard.setVisibility(canType && selected == RemoteLayout.KEYBOARD ? View.VISIBLE : View.GONE);
-            if (selected != RemoteLayout.KEYBOARD) draft.resetComposing();
+            if (selected != RemoteLayout.KEYBOARD) {
+                draft.resetComposing();
+                extraKeys.setVisibility(View.GONE);
+                moreKeys.setText("More");
+                moreKeys.setContentDescription("More keyboard keys");
+            }
         }
 
         void sendTextRealtime(String text) {

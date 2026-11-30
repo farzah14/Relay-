@@ -39,6 +39,6 @@ for dependency in "$RELAY_ZXING_JAR" "$RELAY_WEBSOCKET_JAR" "$RELAY_WEBRTC_AAR";
 done
 unset RELAY_KEYSTORE RELAY_STORE_PASS
 export RELAY_PREVIEW=1
-bash "$project/android/build.sh" "$project/dist/0.7.1/Relay-Preview-0.7.1.apk"
-install -m 644 "$project/dist/0.7.1/Relay-Preview-0.7.1.apk" "$HOME/Pictures/Relay-Preview-0.7.1.apk"
-printf 'Preview APK: %s\n' "$HOME/Pictures/Relay-Preview-0.7.1.apk"
+bash "$project/android/build.sh" "$project/dist/0.8.0/Relay-Preview-0.8.0.apk"
+install -m 644 "$project/dist/0.8.0/Relay-Preview-0.8.0.apk" "$HOME/Pictures/Relay-Preview-0.8.0.apk"
+printf 'Preview APK: %s\n' "$HOME/Pictures/Relay-Preview-0.8.0.apk"

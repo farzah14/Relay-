@@ -28,10 +28,10 @@ fi
 [[ -f $RELAY_ZXING_JAR ]] || curl -fsSL -o "$RELAY_ZXING_JAR" https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.3/core-3.5.3.jar
 [[ -f $RELAY_WEBSOCKET_JAR ]] || curl -fsSL -o "$RELAY_WEBSOCKET_JAR" https://repo.maven.apache.org/maven2/com/neovisionaries/nv-websocket-client/2.14/nv-websocket-client-2.14.jar
 [[ -f $RELAY_WEBRTC_AAR ]] || curl -fsSL -o "$RELAY_WEBRTC_AAR" https://repo.maven.apache.org/maven2/io/github/webrtc-sdk/android/150.7871.04/android-150.7871.04.aar
-bash "$project/android/build.sh" "$project/dist/0.7.1/Relay-pairing.apk"
+bash "$project/android/build.sh" "$project/dist/0.8.0/Relay-pairing.apk"
 # Reject a different signer before presenting the APK as an in-place update.
 if [[ -f "$HOME/Pictures/Relay-pairing.apk" ]]; then
-    python3 - "$ANDROID_BUILD_TOOLS/apksigner" "$HOME/Pictures/Relay-pairing.apk" "$project/dist/0.7.1/Relay-pairing.apk" <<'CHECK'
+    python3 - "$ANDROID_BUILD_TOOLS/apksigner" "$HOME/Pictures/Relay-pairing.apk" "$project/dist/0.8.0/Relay-pairing.apk" <<'CHECK'
 import re,subprocess,sys
 def certificate(path):
     output=subprocess.check_output([sys.argv[1],"verify","--print-certs",path],text=True)
@@ -41,5 +41,5 @@ if certificate(sys.argv[2]) != certificate(sys.argv[3]):
 CHECK
 fi
 # Keep the previous APK; don't replace the user's older artifact silently.
-install -m 644 "$project/dist/0.7.1/Relay-pairing.apk" "$HOME/Pictures/Relay-pairing-0.7.1.apk"
-printf 'APK update: %s\n' "$HOME/Pictures/Relay-pairing-0.7.1.apk"
+install -m 644 "$project/dist/0.8.0/Relay-pairing.apk" "$HOME/Pictures/Relay-pairing-0.8.0.apk"
+printf 'APK update: %s\n' "$HOME/Pictures/Relay-pairing-0.8.0.apk"

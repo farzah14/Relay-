@@ -8,6 +8,10 @@ On a 64-bit Intel or AMD Linux laptop, install `Relay-Desktop-amd64.deb` using t
 
 Relay opens a local pairing page in your default browser. Use it to see the QR code, copy the Computer ID, approve a phone, or quit Relay. Keep the page open during pairing. On Android, continue using the Relay APK.
 
+## Compact remote keyboard
+
+Relay Desktop and Android Preview 0.8.0 add compact Tab/Delete/navigation buttons and a **More** section with one-tap editing, browser, terminal, and app-switching shortcuts. See [keyboard layout and compatibility](KEYBOARD.md).
+
 ## Direct internet connections
 
 Relay 0.7.0 can send video and controls directly using WebRTC after internet pairing. If the network prevents a direct connection, it automatically keeps or restores the existing relay connection. Update both desktop and Android. See [WebRTC setup and verification](WEBRTC.md).
@@ -22,7 +26,7 @@ For an internet invitation, choose **Over the internet**, then **Create invitati
 
 ## Use the phone as a touchpad and keyboard
 
-1. Install Relay Desktop 0.7.0 and Android 0.7.1, pair the phone, and start screen sharing. The live connection targets up to 20 frames per second. When acknowledgements slow down, Relay reduces the JPEG size and limits the amount of video waiting for delivery. Either device can still pair with Relay 0.4.0 using the earlier polling mode.
+1. Install Relay Desktop and Android 0.8.0, pair the phone, and start screen sharing. The live connection targets up to 20 frames per second. When acknowledgements slow down, Relay reduces the JPEG size and limits the amount of video waiting for delivery. Either device can still pair with Relay 0.4.0 using the earlier polling mode.
 2. Relay Desktop 0.7.0 requests controls automatically after sharing starts. On Wayland, allow remote interaction in the desktop permission dialog and approve it. If automatic setup did not succeed, click **Enable controls** to retry. If permission is declined, you can keep watching the live screen and try granting access again.
 3. Open **Touchpad**, then slide to move the cursor or tap to left-click. Use **Right click** or the scroll buttons as needed. Tap **Drag**, then slide on the pad and lift your finger to release.
 4. Open **Keyboard** and type to send text live to the focused laptop app. Android 0.7.1 clears the phone’s text field when you press its Enter button or the mobile keyboard’s Enter/Send action. Clearing the local field does not delete text on the laptop. In clipboard mode, this replaces the laptop clipboard and sends the standard paste shortcut to the focused app. If the Wayland clipboard portal is unavailable, Relay can type up to 80 ASCII characters per send with keyboard permission. Enter, Backspace, Esc, and the arrow buttons work immediately when keyboard access is available.

@@ -44,7 +44,7 @@ builder extracts classes and packages all four native ABIs from the AAR. Android
 
 On this development laptop, `scripts/build-local-android.sh` downloads dependencies
 into the build cache, prompts privately for the keystore password, and produces
-`dist/0.7.1/Relay-pairing.apk` and `~/Pictures/Relay-pairing-0.7.1.apk`. Its default SDK
+`dist/0.8.0/Relay-pairing.apk` and `~/Pictures/Relay-pairing-0.8.0.apk`. Its default SDK
 location is `~/.local/share/reads-toolchain/android-sdk`; override `ANDROID_HOME`,
 `ANDROID_BUILD_TOOLS`, and `JAVA_HOME` on other systems. Do not distribute test-key
 APKs as updates to existing installations.
@@ -52,9 +52,9 @@ APKs as updates to existing installations.
 ## Relay Preview (separate installation)
 
 When the original APK keystore password is unavailable, run
-`scripts/build-preview-android.sh`. It produces **Relay Preview 0.7.1** with package
+`scripts/build-preview-android.sh`. It produces **Relay Preview 0.8.0** with package
 `com.relaydesktop.remote.preview`, installs no phone apps automatically, and copies
-`Relay-Preview-0.7.1.apk` into Pictures. The original Relay package and data are
+`Relay-Preview-0.8.0.apk` into Pictures. The original Relay package and data are
 separate. Pair Preview normally with desktop 0.7.0; only one phone session can be
 active on a companion at a time.
 
