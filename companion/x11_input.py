@@ -1,5 +1,6 @@
 """XTest input and the X11 clipboard."""
 
+import os
 import threading
 from select import select
 
@@ -9,6 +10,65 @@ from Xlib.protocol import event
 from remote_input import CONTROL, KEYS, KEY_TEXT_LIMIT, POINTER_SCALE, InputError, SHORTCUTS, tap_shortcut
 
 SHIFT = 0xffe1
+
+
+def probe_x11(environ=None):
+    """Check X11 display access and the XTest extension without injecting input."""
+    env = os.environ if environ is None else environ
+    display_name = env.get("DISPLAY")
+    if not display_name:
+        return {
+            "controls": "unavailable",
+            "pointer": False,
+            "keyboard": False,
+            "clipboard": False,
+            "problems": [{
+                "code": "x11_no_display",
+                "title": "X11 display unavailable",
+                "detail": "DISPLAY is not set in this session. View-only screen sharing remains available if your browser can capture a screen.",
+            }],
+        }
+    connection = None
+    try:
+        connection = display.Display(display_name)
+        has_xtest = bool(connection.has_extension("XTEST"))
+    except (error.DisplayError, OSError):
+        return {
+            "controls": "unavailable",
+            "pointer": False,
+            "keyboard": False,
+            "clipboard": False,
+            "problems": [{
+                "code": "x11_display_unreachable",
+                "title": "X11 display unreachable",
+                "detail": "Relay could not access the X11 display. Check DISPLAY and X11 authorization. View-only screen sharing still works.",
+            }],
+        }
+    finally:
+        if connection is not None:
+            try:
+                connection.close()
+            except (error.DisplayError, OSError):
+                pass
+    if not has_xtest:
+        return {
+            "controls": "unavailable",
+            "pointer": False,
+            "keyboard": False,
+            "clipboard": False,
+            "problems": [{
+                "code": "x11_no_xtest",
+                "title": "XTest extension unavailable",
+                "detail": "This X11 session does not provide XTest, so remote mouse and keyboard controls are unavailable. View-only screen sharing still works.",
+            }],
+        }
+    return {
+        "controls": "available",
+        "pointer": True,
+        "keyboard": True,
+        "clipboard": True,
+        "problems": [],
+    }
 
 
 class X11Clipboard:

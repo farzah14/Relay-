@@ -54,17 +54,62 @@ class InvalidInput(InputError):
     pass
 
 
-def desktop_input():
-    session = os.environ.get("XDG_SESSION_TYPE")
-    if session == "wayland" or os.environ.get("WAYLAND_DISPLAY"):
-        from wayland_input import WaylandInput
+def detect_session_type(environ=None):
+    env = os.environ if environ is None else environ
+    explicit = (env.get("XDG_SESSION_TYPE") or "").strip().lower()
+    if explicit and explicit != "unspecified":
+        return explicit
+    if env.get("WAYLAND_DISPLAY"):
+        return "wayland"
+    if env.get("DISPLAY"):
+        return "x11"
+    return "unknown"
 
-        return WaylandInput
-    if os.environ.get("DISPLAY"):
-        from x11_input import X11Input
 
-        return X11Input
-    return None
+def probe_desktop(timeout=2.0, environ=None):
+    """Detect the active Linux desktop session and control capabilities non-interactively."""
+    session_type = detect_session_type(environ)
+    if session_type == "wayland":
+        from wayland_input import WaylandInput, probe_wayland
+
+        result = probe_wayland(timeout=timeout)
+        return {
+            "sessionType": "wayland",
+            "sessionLabel": "Wayland",
+            "backend": WaylandInput if result["controls"] != "unavailable" else None,
+            **result,
+        }
+    if session_type == "x11":
+        from x11_input import X11Input, probe_x11
+
+        result = probe_x11(environ=environ)
+        return {
+            "sessionType": "x11",
+            "sessionLabel": "X11",
+            "backend": X11Input if result["controls"] != "unavailable" else None,
+            **result,
+        }
+    label = session_type.upper() if session_type == "tty" else "Unknown"
+    return {
+        "sessionType": session_type,
+        "sessionLabel": label,
+        "backend": None,
+        "controls": "unavailable",
+        "pointer": False,
+        "keyboard": False,
+        "clipboard": False,
+        "problems": [{
+            "code": "unsupported_session",
+            "title": f"Unsupported desktop session ({session_type})",
+            "detail": "Start Relay from an X11 or Wayland desktop session to use remote controls. View-only screen sharing remains available if your browser supports screen capture.",
+        }],
+    }
+
+
+def desktop_input(capabilities=None):
+    if capabilities is not None:
+        return capabilities.get("backend")
+    return probe_desktop().get("backend")
 
 
 def parse_actions(actions):

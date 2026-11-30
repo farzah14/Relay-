@@ -1,0 +1,22 @@
+FROM ubuntu:22.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3 \
+    python3-pip \
+    python3-venv \
+    libpython3.10 \
+    binutils \
+    dpkg \
+    zip \
+    ca-certificates \
+    desktop-file-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /tmp/build-deps
+COPY companion/requirements.txt companion/requirements.txt
+COPY packaging/desktop-build-requirements.txt packaging/desktop-build-requirements.txt
+RUN python3 -m pip install --no-cache-dir -r packaging/desktop-build-requirements.txt
+
+ENV RELAY_CONTAINER_BASELINE=ubuntu-22.04
+WORKDIR /src

@@ -54,6 +54,12 @@ dd { font: 660 1rem ui-monospace, monospace; margin: 0; grid-column: 1; overflow
 #screen-panel { margin-top: 14px; }
 #screen-panel .actions { margin-top: 13px; }
 .notice { border: 1px solid #785641; border-radius: 12px; background: #32251f; color: #ffe6d4; padding: 10px 14px; margin-bottom: 14px; }
+.compat { border: 1px solid var(--line); border-radius: 14px; background: #1d1e21; padding: 12px 15px; margin-bottom: 14px; }
+.compat-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; }
+.compat-badge { display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 999px; font-size: .78rem; font-weight: 700; border: 1px solid var(--line); background: #2b2c30; color: var(--ink); }
+.compat-badge[data-tone="ok"] { border-color: #3d6b52; background: #1d3227; color: #b7ebd0; }
+.compat-badge[data-tone="warn"] { border-color: #785641; background: #32251f; color: #ffd4b8; }
+.compat-problems { margin-top: 8px; font-size: .9rem; color: #ffd4b8; white-space: pre-line; }
 .internet form { display: grid; gap: 8px; max-width: 490px; padding-top: 16px; }
 label { font-size: .875rem; font-weight: 650; }
 input, textarea { width: 100%; border: 1px solid var(--line); background: #171719; color: var(--ink); border-radius: 10px; padding: 10px 12px; min-height: 42px; }

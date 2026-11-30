@@ -21,6 +21,9 @@ function dashboard() {
   const stream = { getVideoTracks: () => [track], getTracks: () => [track] };
   const state = { computer: 'Test laptop', pending: { id: 'session-1', device: 'Phone', connection: 'Internet' },
     sessionId: null, connected: null, invite: { state: 'idle', seconds: 0 },
+    compatibility: { sessionType: 'wayland', sessionLabel: 'Wayland', controls: 'available',
+      pointer: true, keyboard: true, clipboard: true, lanAvailable: true, problems: [],
+      summary: 'Wayland session ready for screen sharing and remote controls.' },
     input: { state: 'disabled', platform: 'Wayland' }, inputClient: true, inputReady: false };
   const context = vm.createContext({ console, URL, setTimeout: () => {}, clearTimeout() {},
     location: { hash: '' }, sessionStorage: { getItem: () => null },
@@ -90,5 +93,32 @@ function dashboard() {
     await d.refresh(); await d.refresh(); await tick();
     assert.equal(d.calls.filter(x => x === 'input/enable').length, 1);
   }
-  console.log('PASS: approval capture, readiness, manual disable, cancellation, disconnect race, old phone, and no permission retry loop');
+  {
+    // View-only compatibility before pairing suppresses automatic control requests.
+    const d = dashboard();
+    d.state.compatibility = {
+      sessionType: 'x11', sessionLabel: 'X11', controls: 'unavailable',
+      pointer: false, keyboard: false, clipboard: false, lanAvailable: true,
+      problems: [{ code: 'x11_no_xtest', title: 'XTest extension unavailable', detail: 'No XTest.' }],
+      summary: 'Remote controls are unavailable in this X11 session.',
+    };
+    d.state.input = { state: 'unavailable', message: 'No XTest.' };
+    await d.refresh();
+    assert.equal(d.element('compatibility').hidden, false);
+    assert.equal(d.element('compat-controls').textContent, 'View-only');
+    assert(d.element('compat-problems').textContent.includes('XTest extension unavailable'));
+    const pending = d.approve(); d.resolveCapture(d.stream); await pending;
+    d.state.inputReady = true; await d.refresh(); await tick();
+    assert.equal(d.calls.includes('input/enable'), false, 'Unavailable controls must suppress automatic input/enable');
+    assert.equal(d.element('enable-input').hidden, true);
+  }
+  {
+    // Browser screen-sharing errors stay distinct from remote-control permission errors.
+    const d = dashboard();
+    const err = new Error('Permission denied'); err.name = 'NotAllowedError';
+    const pending = d.approve(); d.rejectCapture(err); await pending; await tick();
+    assert(d.element('screen-status').textContent.includes('Browser screen sharing'));
+    assert(d.element('screen-status').textContent.includes('Remote-control permission is separate'));
+  }
+  console.log('PASS: approval capture, readiness, manual disable, cancellation, disconnect race, old phone, unavailable view-only, separated errors, and no permission retry loop');
 })().catch(error => { console.error(error); process.exitCode = 1; });

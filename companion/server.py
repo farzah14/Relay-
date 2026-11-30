@@ -76,9 +76,10 @@ class Rejected(Exception):
 
 
 class Pairing:
-    def __init__(self, clock=time.monotonic, input_backend=None):
+    def __init__(self, clock=time.monotonic, input_backend=None, input_issue=None):
         self.clock = clock
         self.input_backend = input_backend
+        self.input_issue = input_issue
         self.lock = threading.Lock()
         self.approval = None
         self.session = None
@@ -433,7 +434,10 @@ class Pairing:
             status["absolute"] = bool(session.screen_bounds and status["pointer"])
             return status
         if not self.input_backend:
-            return {"state": "unavailable", "message": "This desktop session does not support Relay controls."}
+            return {
+                "state": "unavailable",
+                "message": self.input_issue or "This desktop session does not support Relay controls.",
+            }
         return {"state": "disabled", "platform": self.input_backend.platform}
 
     @staticmethod
@@ -456,7 +460,7 @@ class Pairing:
                 self._notify_stream()
                 return
             if not self.input_backend:
-                raise Rejected(409, "This desktop session does not support Relay controls.")
+                raise Rejected(409, self.input_issue or "This desktop session does not support Relay controls.")
             if not session.input_client:
                 raise Rejected(409, "Update Relay on the paired phone to use controls.")
             if not self._live_screen(session, self.clock()):

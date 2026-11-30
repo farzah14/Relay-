@@ -26,7 +26,7 @@ import qrcode
 from qrcode.image.svg import SvgPathFillImage
 
 from internet import InternetConfig, InternetInvitation, load_config, save_config
-from remote_input import desktop_input
+from remote_input import desktop_input, probe_desktop
 from server import Pairing, PairingServer, Rejected, default_address, private_address
 
 
@@ -86,12 +86,65 @@ def qr_image(address, fingerprint, code):
     return "data:image/svg+xml;base64," + base64.b64encode(image.to_string()).decode("ascii")
 
 
+def compatibility_summary(capabilities, input_backend=None, address=None):
+    if capabilities is None:
+        platform = getattr(input_backend, "platform", None)
+        controls = "available" if input_backend else "unavailable"
+        return {
+            "sessionType": platform.lower() if platform else "unknown",
+            "sessionLabel": platform or "Unknown",
+            "controls": controls,
+            "pointer": bool(input_backend),
+            "keyboard": bool(input_backend),
+            "clipboard": None,
+            "lanAvailable": bool(address),
+            "problems": [],
+            "summary": (
+                f"{platform} session ready for screen sharing and remote controls."
+                if input_backend
+                else "Remote controls are unavailable in this session. View-only screen sharing remains available."
+            ),
+        }
+
+    controls = capabilities["controls"]
+    label = capabilities["sessionLabel"]
+    if controls == "available":
+        summary = f"{label} session ready for screen sharing and remote controls."
+    elif controls == "partial":
+        parts = [name for name, supported in (("touchpad", capabilities["pointer"]), ("keyboard", capabilities["keyboard"])) if supported]
+        summary = f"{label} session ready for screen sharing and {' and '.join(parts)} control."
+    elif controls == "inconclusive":
+        summary = f"{label} portal check timed out. You can still pair, share your screen, and try enabling controls."
+    else:
+        summary = f"Remote controls are unavailable in this {label} session. Pairing and view-only screen sharing remain available."
+
+    return {
+        "sessionType": capabilities["sessionType"],
+        "sessionLabel": label,
+        "controls": controls,
+        "pointer": capabilities["pointer"],
+        "keyboard": capabilities["keyboard"],
+        "clipboard": capabilities["clipboard"],
+        "lanAvailable": bool(address),
+        "problems": list(capabilities.get("problems", [])),
+        "summary": summary,
+    }
+
+
+def input_issue_message(capabilities):
+    if not capabilities or capabilities.get("controls") != "unavailable":
+        return None
+    problems = capabilities.get("problems") or []
+    return problems[0]["detail"] if problems else None
+
+
 class Dashboard:
-    def __init__(self, pairing, address, context, fingerprint):
+    def __init__(self, pairing, address, context, fingerprint, capabilities=None):
         self.pairing = pairing
         self.address = address
         self.context = context
         self.fingerprint = fingerprint
+        self.capabilities = capabilities
         self.token = secrets.token_urlsafe(32)
         self.invite = None
         self.config = load_config()
@@ -115,6 +168,7 @@ class Dashboard:
                 "connected": status["connected"], "relay": self.config.origin if self.config else None,
                 "sessionId": status["session_id"], "sharing": status["sharing"],
                 "rtcClient": status["rtc_client"], "input": status["input"], "inputClient": status["input_client"], "inputReady": status["input_ready"],
+                "compatibility": compatibility_summary(self.capabilities, self.pairing.input_backend, self.address),
                 "invite": {"state": invite_status, "seconds": invite_time,
                            "error": self.invite.error if self.invite else ""},
             }
@@ -323,29 +377,53 @@ def open_browser(url):
             os.environ["LD_LIBRARY_PATH"] = custom
 
 
+def launch_browser(url, opener=open_browser):
+    try:
+        opened = opener(url)
+    except (webbrowser.Error, OSError):
+        opened = False
+    if not opened:
+        print(
+            "Could not open your web browser automatically.\n"
+            "Open this URL in Firefox, Chrome, or Chromium to continue:\n"
+            f"  {url}\n"
+            "Press Ctrl+C to stop Relay Desktop.",
+            file=sys.stderr,
+            flush=True,
+        )
+    return bool(opened)
+
+
 def main():
     with ExitStack() as resources:
         address = local_address()
         directory = resources.enter_context(tempfile.TemporaryDirectory(prefix="relay-browser-"))
         context, fingerprint = identity(address or "127.0.0.1", directory)
-        pairing = Pairing(input_backend=desktop_input())
+        capabilities = probe_desktop()
+        pairing = Pairing(
+            input_backend=desktop_input(capabilities),
+            input_issue=input_issue_message(capabilities),
+        )
         endpoint = None
         if address:
             local = resources.enter_context(PairingServer(address, 0, context, pairing))
             serve(local, resources)
             endpoint = f"{address}:{local.server_port}"
-        dashboard = Dashboard(pairing, endpoint, context, fingerprint)
+        dashboard = Dashboard(pairing, endpoint, context, fingerprint, capabilities=capabilities)
         resources.callback(dashboard.close)
         browser = resources.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Handler))
         browser.dashboard = dashboard
         browser.origin = f"http://127.0.0.1:{browser.server_port}"
         serve(browser, resources)
         url = f"{browser.origin}/#{dashboard.token}"
-        open_browser(url)
-        while not dashboard.stop.wait(0.2):
-            pairing.tick()
-            if time.monotonic() - dashboard.last_activity > 180:
-                break
+        launch_browser(url)
+        try:
+            while not dashboard.stop.wait(0.2):
+                pairing.tick()
+                if time.monotonic() - dashboard.last_activity > 180:
+                    break
+        except KeyboardInterrupt:
+            pass
 
 
 if __name__ == "__main__":

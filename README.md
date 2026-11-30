@@ -2,11 +2,81 @@
 
 Relay pairs an Android phone with a Linux computer on the same Wi-Fi or through a hosted internet relay. The computer can share a live screen and give the paired phone permission to use a touchpad and keyboard.
 
-## Open the pairing website on Linux
+## Install and run on Linux
 
-On a 64-bit Intel or AMD Linux laptop, install `Relay-Desktop-amd64.deb` using the graphical software installer on Ubuntu, Debian, or Linux Mint. Open **Relay Desktop** from the app menu. For the portable edition, extract `Relay-Desktop-Linux-x86_64.zip` and open **Relay Desktop** from the extracted folder.
+Relay Desktop targets 64-bit Intel/AMD (`x86_64`) Linux distributions with glibc 2.35 or newer.
 
-Relay opens a local pairing page in your default browser. Use it to see the QR code, copy the Computer ID, approve a phone, or quit Relay. Keep the page open during pairing. On Android, continue using the Relay APK.
+### Debian, Ubuntu, and Linux Mint (`.deb`)
+
+Install `Relay-Desktop-amd64.deb` using your graphical software installer or `apt`:
+
+```sh
+sudo apt install ./Relay-Desktop-amd64.deb
+```
+
+Open **Relay Desktop** from the application menu. To remove it:
+
+```sh
+sudo apt remove relay-desktop
+```
+
+### Portable ZIP and user-local menu install (Ubuntu, Fedora, Arch, Mint)
+
+Extract `Relay-Desktop-Linux-x86_64.zip`. You can run it directly from the extracted folder (`./Relay Desktop` or `./Relay-Desktop`), or install it for your user without root:
+
+```sh
+./install.sh
+```
+
+This copies the bundle to `${XDG_DATA_HOME:-$HOME/.local/share}/relay-desktop` and registers **Relay Desktop** and its icon in your user application menu so you can delete the extracted download folder. Run `./install.sh` from a newer release to upgrade in place (the previous install is kept if staging or copying fails).
+
+If the system `relay-desktop` `.deb` package is already installed, remove or update the system package first (`sudo apt remove relay-desktop`) before installing the user-local edition.
+
+To remove the user-local installation while preserving your saved Relay settings in `${XDG_CONFIG_HOME:-$HOME/.config}/relay/`:
+
+```sh
+~/.local/share/relay-desktop/install.sh --uninstall
+```
+
+Relay opens a local pairing dashboard in your default browser. If launching the browser automatically fails, Relay prints the local `http://127.0.0.1:<port>/#<token>` recovery URL to the terminal so you can open it manually in Firefox, Chrome, or Chromium. Keep the page open during pairing. On Android, install `Relay-Preview-<version>.apk`.
+
+## Desktop requirements and troubleshooting
+
+Relay checks your session type (`XDG_SESSION_TYPE`, falling back to `WAYLAND_DISPLAY` then `DISPLAY`) and probes input capabilities without opening a permission dialog. If remote controls are unavailable, pairing and view-only screen sharing remain usable. Relay never automatically modifies firewall rules or desktop portal configuration.
+
+- **Browser screen sharing vs. remote control:** Screen video comes from your browser (`getDisplayMedia`) and PipeWire/portal capture on Wayland. Remote touchpad and keyboard control is a separate capability (`RemoteDesktop` portal on Wayland, `XTest` on X11). If the browser screen picker fails or is cancelled, remote controls cannot start; if remote control permission is declined or unsupported, live screen viewing continues in view-only mode.
+- **Ubuntu (GNOME Wayland):** Requires `xdg-desktop-portal`, `xdg-desktop-portal-gnome`, and `pipewire` (installed by default on standard Ubuntu Desktop). Approve both the browser screen-sharing prompt and the GNOME remote interaction dialog.
+- **Fedora (GNOME & KDE Plasma Wayland):** Requires `pipewire` plus `xdg-desktop-portal-gnome` (GNOME) or `xdg-desktop-portal-kde` (KDE Plasma). On Fedora, `firewalld` blocks incoming LAN ports by default (see LAN firewall guidance below).
+- **Arch-family (KDE Plasma Wayland & Xfce X11):** On KDE Wayland, install `xdg-desktop-portal`, `xdg-desktop-portal-kde`, and `pipewire`/`wireplumber`. On Xfce X11, ensure the X.Org `XTest` extension is active.
+- **Linux Mint (Cinnamon X11):** Uses X11 screen capture and `XTest` for pointer/keyboard control. If `ufw` is enabled, see LAN firewall guidance below.
+- **Missing Wayland clipboard portal:** Clipboard access is optional. If the portal does not expose `org.freedesktop.portal.Clipboard`, Relay automatically falls back to typing up to 80 ASCII characters directly.
+- **Snap / Flatpak browser sandboxes:** If Firefox or Chromium is strictly sandboxed without working portal access, browser screen sharing may fail with `NotReadableError` or `NotAllowedError`. Test with the distro-packaged browser or verify `xdg-desktop-portal` is running in your user session.
+
+### LAN firewall requirements and internet fallback
+
+For **Same Wi-Fi** pairing, Relay Desktop listens on an ephemeral TCP port on your computer's private IPv4 address (shown as **Computer address** in the dashboard). If your computer's firewall (`firewalld`, `ufw`, or `nftables`) blocks inbound LAN traffic from your phone:
+
+- Either permit incoming TCP connections on your trusted home/LAN network profile (or temporarily test with your firewall rule for the displayed port), **or**
+- Switch to the **Over the internet** tab in the dashboard, create an invitation, and connect via the hosted relay without opening any local firewall ports.
+
+## Compatibility matrix
+
+> **Status note:** Target desktop combinations below await live graphical session verification before being advertised as supported. Container startup and synthetic checks do not establish desktop compatibility and are not counted as graphical passes.
+
+| Distribution | Desktop / Session | Browser | App launch | LAN pair | Internet pair | Live screen | Touchpad & keyboard | Permission & disconnect | Status |
+|---|---|---|---|---|---|---|---|---|---|
+| Ubuntu | GNOME Wayland | Firefox | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN |
+| Ubuntu | GNOME Wayland | Chromium-based | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN |
+| Fedora | GNOME Wayland | Firefox | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN |
+| Fedora | GNOME Wayland | Chromium-based | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN |
+| Fedora | KDE Plasma Wayland | Firefox | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN |
+| Fedora | KDE Plasma Wayland | Chromium-based | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN |
+| Arch-family | KDE Plasma Wayland | Firefox | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN |
+| Arch-family | KDE Plasma Wayland | Chromium-based | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN |
+| Arch-family | Xfce X11 | Firefox | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN |
+| Arch-family | Xfce X11 | Chromium-based | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN |
+| Linux Mint | Cinnamon X11 | Firefox | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN |
+| Linux Mint | Cinnamon X11 | Chromium-based | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN |
 
 ## Compact remote keyboard
 
@@ -111,18 +181,25 @@ The APK is written to `dist/Relay-pairing.apk`. Use the keystore from the previo
 
 ## Build the Linux installer and portable ZIP
 
-Build on x86-64 Linux with the Python shared library, `binutils`, `dpkg-deb`, and `zip`. On Ubuntu 22.04, install `libpython3.10` to build both packages with a minimum glibc version of 2.35.
+Release builds run inside a containerized Ubuntu 22.04 (`x86_64`, glibc 2.35) environment using Docker or Podman, audit all bundled ELF binaries for unresolved shared libraries and `GLIBC_>2.35` requirements, and write `Relay-Desktop-amd64.deb`, `Relay-Desktop-Linux-x86_64.zip`, `SHA256SUMS`, and `build-metadata.json` into `dist/<version>/`:
 
 ```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install -r packaging/desktop-build-requirements.txt
-PYTHON=.venv/bin/python ./packaging/build-linux.sh
+./packaging/build-linux.sh
 ```
 
-The installer and portable ZIP are written to `dist/`. Run the pairing and input tests from the repository root.
+For local host development builds (written to `dist/dev/` and marked non-release):
+
+```sh
+PYTHON=.venv/bin/python ./packaging/build-linux.sh --host-dev
+```
+
+Run the backend, browser, and isolated X11 checks from the repository root:
 
 ```sh
 .venv/bin/python -m unittest discover -s companion -v
+node web/test-auto-connect.cjs
+node web/test-rtc.cjs
+.venv/bin/python companion/check_x11_shortcuts.py
 ```
 
 ## Verification

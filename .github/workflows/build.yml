@@ -75,25 +75,28 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install build dependencies
+      - name: Install test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y binutils dpkg zip python3-venv python3-dev
+          sudo apt-get install -y desktop-file-utils python3-venv
 
       - name: Install Python dependencies and run tests
         run: |
           python3 -m venv .venv
-          .venv/bin/python -m pip install -r packaging/desktop-build-requirements.txt
+          .venv/bin/python -m pip install -r companion/requirements.txt
           .venv/bin/python -m unittest discover -s companion -v
           node web/test-auto-connect.cjs
           node web/test-rtc.cjs
+          desktop-file-validate packaging/relay-desktop.desktop
 
-      - name: Build Linux installer and portable ZIP
-        run: PYTHON=.venv/bin/python ./packaging/build-linux.sh
+      - name: Build Linux installer and portable ZIP (Ubuntu 22.04 container)
+        run: ./packaging/build-linux.sh
 
       - uses: actions/upload-artifact@v4
         with:
           name: relay-linux-desktop
           path: |
-            dist/Relay-Desktop-amd64.deb
-            dist/Relay-Desktop-Linux-x86_64.zip
+            dist/*/Relay-Desktop-amd64.deb
+            dist/*/Relay-Desktop-Linux-x86_64.zip
+            dist/*/SHA256SUMS
+            dist/*/build-metadata.json

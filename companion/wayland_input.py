@@ -28,6 +28,167 @@ class ClipboardUnavailable(InputError):
     pass
 
 
+async def _probe_wayland_async(timeout=2.0):
+    bus = None
+    try:
+        try:
+            bus = await asyncio.wait_for(MessageBus(negotiate_unix_fd=True).connect(), timeout)
+        except asyncio.TimeoutError:
+            return {
+                "controls": "inconclusive",
+                "pointer": None,
+                "keyboard": None,
+                "clipboard": None,
+                "problems": [{
+                    "code": "wayland_probe_timeout",
+                    "title": "Desktop session check timed out",
+                    "detail": "Checking the Wayland session bus timed out. You can still pair, share your screen, and try enabling controls.",
+                }],
+            }
+        except (DBusError, InvalidAddressError, OSError, EOFError, ValueError):
+            return {
+                "controls": "unavailable",
+                "pointer": False,
+                "keyboard": False,
+                "clipboard": False,
+                "problems": [{
+                    "code": "wayland_no_session_bus",
+                    "title": "Desktop session bus unavailable",
+                    "detail": "Relay could not connect to the D-Bus session bus for Wayland remote control. View-only screen sharing still works.",
+                }],
+            }
+
+        try:
+            reply = await asyncio.wait_for(
+                bus.call(Message(
+                    destination=PORTAL,
+                    path=PATH,
+                    interface=DBUS + ".Properties",
+                    member="Get",
+                    signature="ss",
+                    body=[REMOTE, "AvailableDeviceTypes"],
+                )),
+                timeout,
+            )
+        except asyncio.TimeoutError:
+            return {
+                "controls": "inconclusive",
+                "pointer": None,
+                "keyboard": None,
+                "clipboard": None,
+                "problems": [{
+                    "code": "wayland_probe_timeout",
+                    "title": "Desktop portal check timed out",
+                    "detail": "Checking the Wayland Remote Desktop portal timed out. You can still pair, share your screen, and try enabling controls.",
+                }],
+            }
+        except (DBusError, OSError, EOFError, KeyError, ValueError):
+            return {
+                "controls": "unavailable",
+                "pointer": False,
+                "keyboard": False,
+                "clipboard": False,
+                "problems": [{
+                    "code": "wayland_portal_unavailable",
+                    "title": "Remote Desktop portal unavailable",
+                    "detail": "The Wayland Remote Desktop portal (org.freedesktop.portal.RemoteDesktop) is unavailable. View-only screen sharing still works.",
+                }],
+            }
+
+        if reply.message_type == MessageType.ERROR or not reply.body:
+            return {
+                "controls": "unavailable",
+                "pointer": False,
+                "keyboard": False,
+                "clipboard": False,
+                "problems": [{
+                    "code": "wayland_portal_unavailable",
+                    "title": "Remote Desktop portal unavailable",
+                    "detail": "The Wayland Remote Desktop portal did not report supported devices. View-only screen sharing still works.",
+                }],
+            }
+
+        raw_types = reply.body[0].value
+        pointer = bool(raw_types & POINTER)
+        keyboard = bool(raw_types & KEYBOARD)
+        if not pointer and not keyboard:
+            return {
+                "controls": "unavailable",
+                "pointer": False,
+                "keyboard": False,
+                "clipboard": False,
+                "problems": [{
+                    "code": "wayland_no_devices",
+                    "title": "No pointer or keyboard devices exposed",
+                    "detail": "The Wayland Remote Desktop portal reports no supported pointer or keyboard devices. View-only screen sharing still works.",
+                }],
+            }
+
+        clipboard = None
+        problems = []
+        if keyboard:
+            try:
+                clip_reply = await asyncio.wait_for(
+                    bus.call(Message(
+                        destination=PORTAL,
+                        path=PATH,
+                        interface=DBUS + ".Properties",
+                        member="Get",
+                        signature="ss",
+                        body=[CLIPBOARD, "version"],
+                    )),
+                    min(timeout, 1.0),
+                )
+                clipboard = clip_reply.message_type != MessageType.ERROR
+            except asyncio.TimeoutError:
+                clipboard = None
+            except (DBusError, OSError, EOFError, KeyError, ValueError):
+                clipboard = False
+            if clipboard is False:
+                problems.append({
+                    "code": "wayland_clipboard_unavailable",
+                    "title": "Clipboard portal unavailable",
+                    "detail": "The Wayland Clipboard portal is unavailable. Relay will type up to 80 ASCII characters directly instead of pasting Unicode text.",
+                })
+
+        if pointer and not keyboard:
+            problems.append({
+                "code": "wayland_partial_devices",
+                "title": "Pointer only",
+                "detail": "This Wayland portal supports pointer control only; keyboard input is unavailable.",
+            })
+        elif keyboard and not pointer:
+            problems.append({
+                "code": "wayland_partial_devices",
+                "title": "Keyboard only",
+                "detail": "This Wayland portal supports keyboard control only; touchpad/pointer input is unavailable.",
+            })
+
+        return {
+            "controls": "available" if (pointer and keyboard) else "partial",
+            "pointer": pointer,
+            "keyboard": keyboard,
+            "clipboard": clipboard,
+            "problems": problems,
+        }
+    finally:
+        if bus is not None:
+            try:
+                bus.disconnect()
+            except (OSError, EOFError):
+                pass
+
+
+def probe_wayland(timeout=2.0):
+    """Probe Wayland session bus and Remote Desktop portal without opening a dialog."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(_probe_wayland_async(timeout))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, _probe_wayland_async(timeout)).result()
+
+
 class WaylandInput:
     platform = "Wayland"
 

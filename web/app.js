@@ -37,10 +37,34 @@ function countdown(seconds) {
   return Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
 }
 
+function renderCompatibility(state) {
+  const compat = state.compatibility;
+  el("compatibility").hidden = !compat;
+  if (!compat) return;
+  el("compat-session").textContent = compat.sessionLabel || "Desktop";
+  const labels = {
+    available: "Controls ready",
+    partial: "Partial controls",
+    inconclusive: "Controls unverified",
+    unavailable: "View-only",
+  };
+  el("compat-controls").textContent = labels[compat.controls] || "Checking";
+  el("compat-controls").setAttribute("data-tone", compat.controls === "available" ? "ok" : "warn");
+  el("compat-summary").textContent = compat.summary || "";
+  const problems = Array.isArray(compat.problems) ? compat.problems : [];
+  const lines = problems.map(problem => problem.title + ": " + problem.detail);
+  if (compat.lanAvailable === false) {
+    lines.push("Same Wi-Fi unavailable: No private IPv4 LAN address was detected. Use Over the internet to pair.");
+  }
+  el("compat-problems").textContent = lines.join("\n");
+  el("compat-problems").hidden = lines.length === 0;
+}
+
 function render() {
   const state = latest;
   if (!state) return;
   el("computer").textContent = state.computer;
+  renderCompatibility(state);
   const occupied = Boolean(state.pending || state.connected);
   el("session").hidden = !occupied;
   el("methods").hidden = occupied;
@@ -114,14 +138,15 @@ function renderInput() {
   el("disable-input").disabled = changingInput;
   const capabilities = [input.pointer && "touchpad", input.keyboard && "keyboard"].filter(Boolean).join(" and ");
   const descriptions = {
-    enabled: "The paired phone can use the " + capabilities + ".",
-    starting: "Starting controls…",
+    enabled: "Remote control active: the paired phone can use the " + capabilities + ".",
+    starting: "Starting remote controls…",
     disabled: input.platform === "Wayland"
-      ? "Enable controls, then approve remote control in your desktop’s permission dialog."
-      : "Enable controls to let the paired phone use the touchpad and keyboard.",
+      ? "Remote control is off. Enable controls, then approve remote interaction in your desktop’s permission dialog."
+      : "Remote control is off. Enable controls to let the paired phone use the touchpad and keyboard.",
   };
-  el("input-status").textContent = !latest.inputClient ? "Update Relay on the paired phone to use controls."
-    : input.message || descriptions[input.state] || "";
+  el("input-status").textContent = !latest.inputClient ? "Update Relay on the paired phone to use remote controls."
+    : input.message ? (unavailable || input.state === "failed" ? "Remote control: " + input.message : input.message)
+    : descriptions[input.state] || "";
 }
 
 async function changeInput(enable) {
@@ -601,10 +626,29 @@ function sendFrames(current, initialCodec, h264Codec) {
   };
 }
 
+function describeScreenShareError(error) {
+  const name = error?.name || "";
+  if (name === "NotAllowedError") {
+    return "Browser screen sharing was cancelled or denied in your browser screen picker. Remote-control permission is separate and is only requested after sharing starts. Click Share screen to try again.";
+  }
+  if (name === "NotReadableError" || name === "AbortError") {
+    return "Your browser could not capture the screen (check PipeWire and your desktop screen-sharing portal). This is a browser screen-sharing issue, separate from remote-control permission.";
+  }
+  if (name === "NotFoundError") {
+    return "Your browser found no screen or window to share. Click Share screen to try again.";
+  }
+  if (name === "SecurityError") {
+    return "Your browser blocked screen capture for this page. Reopen Relay Desktop from the app menu or terminal URL.";
+  }
+  return error?.message && error.message !== "Cancelled"
+    ? "Browser screen sharing did not start: " + error.message
+    : "Browser screen sharing did not start. Click Share screen to try again.";
+}
+
 async function startShare(sessionId = latest?.sessionId, approval = null) {
   if (pickingScreen || share || !sessionId) return;
   if (!navigator.mediaDevices?.getDisplayMedia) {
-    screenControls("Open Relay Desktop in a browser with screen sharing support, such as Chrome or Firefox.");
+    screenControls("Open Relay Desktop in Firefox, Chrome, or Chromium with browser screen-sharing support.");
     return;
   }
   pickingScreen = true;
@@ -640,7 +684,7 @@ async function startShare(sessionId = latest?.sessionId, approval = null) {
     screenControls("Your screen is visible on your paired phone. Keep this page open.");
     sendFrames(current, started.codec, await h264CodecPromise);
     startRtc(current);
-  } catch {
+  } catch (error) {
     if (share?.stream === stream) stopShare();
     if (stream) stream.getTracks().forEach(track => track.stop());
     if (video) {
@@ -648,7 +692,7 @@ async function startShare(sessionId = latest?.sessionId, approval = null) {
       video.remove();
     }
     if (key) request("screen/stop", { key }).catch(() => {});
-    screenControls("Screen sharing did not start. Use Share screen to try again.");
+    screenControls(describeScreenShareError(error));
   } finally {
     pickingScreen = false;
     el("start-screen").disabled = false;
