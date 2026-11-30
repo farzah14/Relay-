@@ -8,6 +8,7 @@ from pathlib import Path
 import tempfile
 import secrets
 import socket
+import sys
 import threading
 import time
 from urllib.parse import urlsplit
@@ -26,6 +27,9 @@ DEFAULT_RELAY = "wss://cachyos-x8664.tail7c3342.ts.net:8443"
 
 
 def config_path():
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(base) / "Relay Desktop" / "internet.json"
     return Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "relay" / "internet.json"
 
 

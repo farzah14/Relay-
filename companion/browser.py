@@ -1,7 +1,7 @@
 """Launch the local Relay pairing dashboard in the default browser."""
 
 import base64
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 import ipaddress
@@ -12,6 +12,7 @@ from pathlib import Path
 import secrets
 import socket
 import ssl
+import subprocess
 import sys
 import tempfile
 import threading
@@ -43,7 +44,59 @@ POLICY = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 
           "img-src 'self' data:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'")
 
 
+@contextmanager
+def windows_system_dlls():
+    bundle = getattr(sys, "_MEIPASS", None)
+    if not bundle:
+        yield
+        return
+    import ctypes
+    set_dll_directory = ctypes.windll.kernel32.SetDllDirectoryW
+    set_dll_directory(None)
+    try:
+        yield
+    finally:
+        set_dll_directory(bundle)
+
+
+def windows_lan_address():
+    powershell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    # Only active hardware adapters: VPN and virtual interfaces can own the default IPv4 route.
+    command = (
+        "$ErrorActionPreference = 'Stop'; "
+        "$nics = @(Get-NetAdapter -Physical | Where-Object InterfaceOperationalStatus -eq 1 "
+        "  | Sort-Object @{Expression = {$_.InterfaceType -ne 71}}, InterfaceIndex); "
+        "if ($nics) { "
+        "  $ips = @(Get-NetIPAddress -AddressFamily IPv4 -AddressState Preferred); "
+        "  foreach ($nic in $nics) { "
+        "    $ips | Where-Object InterfaceIndex -eq $nic.InterfaceIndex | Select-Object -ExpandProperty IPAddress "
+        "  } "
+        "}"
+    )
+    try:
+        with windows_system_dlls():
+            result = subprocess.run([powershell, "-NoProfile", "-NonInteractive", "-Command", command],
+                                    stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    addresses = []
+    for line in result.stdout.decode("ascii", errors="replace").splitlines():
+        try:
+            addresses.append(private_address(line.strip()))
+        except ValueError:
+            continue
+    if not addresses:
+        return None
+    try:
+        routed = default_address()
+    except (ValueError, OSError):
+        routed = None
+    return routed if routed in addresses else addresses[0]
+
+
 def local_address():
+    if sys.platform == "win32":
+        return windows_lan_address()
     try:
         return default_address()
     except (ValueError, OSError):
@@ -364,6 +417,9 @@ def serve(server, resources):
 
 
 def open_browser(url):
+    if sys.platform == "win32":
+        with windows_system_dlls():
+            return webbrowser.open(url)
     # Launch system programs with their library paths, outside the frozen app bundle.
     custom = os.environ.pop("LD_LIBRARY_PATH", None)
     original = os.environ.get("LD_LIBRARY_PATH_ORIG")
@@ -385,7 +441,7 @@ def launch_browser(url, opener=open_browser):
     if not opened:
         print(
             "Could not open your web browser automatically.\n"
-            "Open this URL in Firefox, Chrome, or Chromium to continue:\n"
+            "Open this URL in Edge, Firefox, Chrome, or Chromium to continue:\n"
             f"  {url}\n"
             "Press Ctrl+C to stop Relay Desktop.",
             file=sys.stderr,
@@ -406,9 +462,14 @@ def main():
         )
         endpoint = None
         if address:
-            local = resources.enter_context(PairingServer(address, 0, context, pairing))
-            serve(local, resources)
-            endpoint = f"{address}:{local.server_port}"
+            try:
+                local = resources.enter_context(PairingServer(address, 0, context, pairing))
+            except OSError:
+                if sys.platform != "win32":
+                    raise
+            else:
+                serve(local, resources)
+                endpoint = f"{address}:{local.server_port}"
         dashboard = Dashboard(pairing, endpoint, context, fingerprint, capabilities=capabilities)
         resources.callback(dashboard.close)
         browser = resources.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Handler))

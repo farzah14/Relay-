@@ -100,3 +100,43 @@ jobs:
             dist/*/Relay-Desktop-Linux-x86_64.zip
             dist/*/SHA256SUMS
             dist/*/build-metadata.json
+
+  desktop-windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: 'x64'
+
+      - name: Install dependencies and test Windows companion
+        shell: pwsh
+        run: |
+          python -m pip install -r packaging/desktop-build-requirements.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s companion -p test_windows_desktop.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s companion -p test_internet.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node web/test-auto-connect.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Windows installer
+        shell: pwsh
+        run: ./packaging/build-windows.ps1
+
+      - name: Smoke test Windows installer
+        shell: pwsh
+        timeout-minutes: 2
+        run: |
+          $version = if ($env:RELAY_VERSION) { $env:RELAY_VERSION } else { '0.8.0' }
+          ./packaging/test-windows-installer.ps1 -Installer "dist/$version/Relay-Desktop-Windows-x64-Setup.exe"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: relay-windows-desktop
+          if-no-files-found: error
+          path: |
+            dist/*/Relay-Desktop-Windows-x64-Setup.exe
+            dist/*/SHA256SUMS-windows.txt

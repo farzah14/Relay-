@@ -54,7 +54,7 @@ function renderCompatibility(state) {
   const problems = Array.isArray(compat.problems) ? compat.problems : [];
   const lines = problems.map(problem => problem.title + ": " + problem.detail);
   if (compat.lanAvailable === false) {
-    lines.push("Same Wi-Fi unavailable: No private IPv4 LAN address was detected. Use Over the internet to pair.");
+    lines.push("Same Wi-Fi unavailable: Relay could not start a listener on a private IPv4 address. Use Over the internet to pair.");
   }
   el("compat-problems").textContent = lines.join("\n");
   el("compat-problems").hidden = lines.length === 0;
@@ -90,7 +90,7 @@ function render() {
   if (!state.qr) el("qr").removeAttribute("src");
   el("qr").hidden = !state.qr;
   el("qr-empty").hidden = Boolean(state.qr);
-  el("qr-empty").textContent = state.address ? "Generate a new pairing code." : "No local Wi-Fi address found.";
+  el("qr-empty").textContent = state.address ? "Generate a new pairing code." : "Same Wi-Fi pairing unavailable.";
   el("code-status").textContent = state.code ? "Expires in " + countdown(state.seconds)
     : state.address ? "A new code is needed." : "Try internet pairing.";
   el("refresh").disabled = !state.address;
@@ -142,7 +142,9 @@ function renderInput() {
     starting: "Starting remote controls…",
     disabled: input.platform === "Wayland"
       ? "Remote control is off. Enable controls, then approve remote interaction in your desktop’s permission dialog."
-      : "Remote control is off. Enable controls to let the paired phone use the touchpad and keyboard.",
+      : input.platform === "Windows"
+        ? "Remote control is off. Enable controls to let the paired phone use the touchpad and keyboard in the active Windows app, not just the shared window."
+        : "Remote control is off. Enable controls to let the paired phone use the touchpad and keyboard.",
   };
   el("input-status").textContent = !latest.inputClient ? "Update Relay on the paired phone to use remote controls."
     : input.message ? (unavailable || input.state === "failed" ? "Remote control: " + input.message : input.message)
@@ -188,7 +190,7 @@ async function poll() {
     await refresh();
   } catch {
     stopShare();
-    notice("Relay Desktop is unavailable. Open Relay from the Linux app menu to start again.");
+    notice("Relay Desktop is unavailable. Open Relay Desktop to start again.");
     el("methods").hidden = true;
     el("session").hidden = true;
     el("screen-panel").hidden = true;
@@ -271,7 +273,7 @@ el("stop").onclick = async () => {
   el("session").hidden = true;
   el("screen-panel").hidden = true;
   el("stop").hidden = true;
-  notice("Relay Desktop is closed. Open it again from your Linux app menu.");
+  notice("Relay Desktop is closed. Open it again to continue.");
 };
 
 function screenControls(message) {
@@ -632,7 +634,9 @@ function describeScreenShareError(error) {
     return "Browser screen sharing was cancelled or denied in your browser screen picker. Remote-control permission is separate and is only requested after sharing starts. Click Share screen to try again.";
   }
   if (name === "NotReadableError" || name === "AbortError") {
-    return "Your browser could not capture the screen (check PipeWire and your desktop screen-sharing portal). This is a browser screen-sharing issue, separate from remote-control permission.";
+    return latest?.compatibility?.sessionType === "wayland"
+      ? "Your browser could not capture the screen (check PipeWire and your desktop screen-sharing portal). This is a browser screen-sharing issue, separate from remote-control permission."
+      : "Your browser could not capture the screen. Try sharing another screen or window. This is separate from remote-control permission.";
   }
   if (name === "NotFoundError") {
     return "Your browser found no screen or window to share. Click Share screen to try again.";
@@ -648,7 +652,7 @@ function describeScreenShareError(error) {
 async function startShare(sessionId = latest?.sessionId, approval = null) {
   if (pickingScreen || share || !sessionId) return;
   if (!navigator.mediaDevices?.getDisplayMedia) {
-    screenControls("Open Relay Desktop in Firefox, Chrome, or Chromium with browser screen-sharing support.");
+    screenControls("Open Relay Desktop in Edge, Firefox, Chrome, or Chromium with browser screen-sharing support.");
     return;
   }
   pickingScreen = true;
@@ -676,7 +680,7 @@ async function startShare(sessionId = latest?.sessionId, approval = null) {
     const started = await request("screen/start", { sessionId });
     key = started.key;
     if (track.readyState !== "live") throw new Error("Screen sharing was cancelled.");
-    const current = { key, sessionId, stream, video, autoInput: true };
+    const current = { key, sessionId, stream, video, autoInput: latest.compatibility?.sessionType !== "windows" };
     share = current;
     track.addEventListener("ended", () => {
       if (share === current) stopShare();
@@ -704,7 +708,7 @@ el("stop-screen").onclick = () => stopShare();
 if (authorization) {
   poll();
 } else {
-  notice("Open Relay Desktop from your Linux app menu to get a pairing code.");
+  notice("Open Relay Desktop to get a pairing code.");
   el("methods").hidden = true;
   el("stop").hidden = true;
 }

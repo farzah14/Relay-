@@ -198,7 +198,7 @@ public final class MainActivity extends Activity {
         if (useInternet) {
             heading("Pair over the internet", "Copy an invitation from Relay on your computer and paste it here.");
         } else {
-            heading("Pair your computer", "Run Relay on your Linux computer and connect both devices to the same Wi-Fi.");
+            heading("Pair your computer", "Open Relay Desktop on your computer and connect both devices to the same Wi-Fi.");
         }
         if (error != null) {
             TextView message = text(error, 14, ERROR, false);
@@ -296,7 +296,7 @@ public final class MainActivity extends Activity {
     private void showWaiting(boolean requested) {
         startPage("Pairing");
         if (requested) {
-            heading("Check your computer", "Select Approve in the Relay window on Linux to finish pairing.");
+            heading("Check your computer", "Select Approve and share in Relay Desktop to finish pairing.");
         } else {
             heading("Connecting", "Keep the Relay companion open on your computer.");
         }
@@ -496,7 +496,7 @@ public final class MainActivity extends Activity {
                         reset("The companion returned an invalid response.");
                     } else {
                         code = "";
-                        showConnected(active, reply.optString("computer", "Linux computer"));
+                        showConnected(active, reply.optString("computer", "Computer"));
                         if (reply.optInt("stream") == 1) startLiveStream(active);
                         else schedule(0);
                     }
@@ -624,7 +624,7 @@ public final class MainActivity extends Activity {
             schedule(1500);
         } else {
             reset(active.internet ? "Could not reach the computer. Check internet access and get a fresh invitation."
-                    : "Could not reach the computer. Check Wi-Fi and keep the Linux companion open.");
+                    : "Could not reach the computer. Check Wi-Fi and keep Relay Desktop open.");
         }
     }
 

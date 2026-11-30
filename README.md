@@ -1,6 +1,23 @@
 # Relay Desktop
 
-Relay pairs an Android phone with a Linux computer on the same Wi-Fi or through a hosted internet relay. The computer can share a live screen and give the paired phone permission to use a touchpad and keyboard.
+Relay pairs an Android phone with a Linux or Windows computer on the same Wi-Fi or through a hosted internet relay. The computer can share a live screen and give the paired phone permission to use a touchpad and keyboard.
+
+## Install and run on Windows
+
+The Windows preview targets Windows 11 on 64-bit Intel/AMD computers. Open a successful [Build Relay Artifacts run](https://github.com/farzah14/Relay-/actions/workflows/build.yml) and extract `relay-windows-desktop`. It contains `Relay-Desktop-Windows-x64-Setup.exe` and `SHA256SUMS-windows.txt`. The installer is unsigned; organization security policies may block it.
+
+Verify the installer SHA-256 using `Get-FileHash -Algorithm SHA256 .\Relay-Desktop-Windows-x64-Setup.exe` and compare it to `SHA256SUMS-windows.txt`. Run the installer and open **Relay Desktop** from the Start menu. Python is not required. Keep the console and browser dashboard open, pair your Android phone, and approve screen sharing in the browser. Click **Enable controls** separately to let the phone control the active Windows app, which may differ from the shared window. Windows input uses relative touchpad movement; direct position taps are unavailable. Relay runs in view-only mode when opened as administrator. Elevated applications, UAC prompts, and the secure desktop cannot be controlled.
+
+Same-Wi-Fi pairing uses an active physical network adapter, not a VPN or virtual adapter. Windows Firewall may need to allow inbound connections on the trusted private network; Relay does not change firewall rules. If no compatible LAN address is available, use **Over the internet**. If the default browser does not open, the console displays a local recovery URL. Click **Quit Relay** before updating or uninstalling. Uninstall from **Settings → Apps → Installed apps**; relay settings remain in `%LOCALAPPDATA%\Relay Desktop\internet.json`.
+
+To build the installer on Windows x64, install Python 3.12 x64 and Inno Setup 6.3 or newer, then run:
+
+```powershell
+python -m pip install -r packaging/desktop-build-requirements.txt
+./packaging/build-windows.ps1
+```
+
+The installer and checksum are written to `dist/<version>/`. CI builds the Windows artifact but interactive Windows and phone testing is required before release.
 
 ## Install and run on Linux
 
@@ -111,8 +128,8 @@ The browser dashboard displays the computer's address, a computer ID, a pairing 
 
 1. Open `Relay-Preview-0.8.0.apk` (or `dist/Relay-pairing.apk` if built from source) on an Android 8.0 or later phone. If the previous Relay preview is installed, choose **Update**.
 2. Connect your phone and computer to the same Wi-Fi network.
-3. Open Relay on the phone and tap **Scan QR code**. Center the entire QR code and its white border in the camera frame. You can also tap **Enter details manually** and copy the address, computer ID, and code from the Linux window.
-4. Select **Approve and share** on Linux, then select the screen in the browser picker and approve desktop controls. Both devices should show that they are paired.
+3. Open Relay on the phone and tap **Scan QR code**. Center the QR code and its white border in the camera frame. For manual pairing, copy the address, computer ID, and code from the Relay Desktop dashboard.
+4. Click **Approve and share** in Relay Desktop and choose what to share in the browser picker. On Windows, click **Enable controls** separately; on Wayland, approve the desktop permission prompt if shown. Screen viewing works without remote controls.
 5. Disconnect from either device to end the session.
 
 The QR code includes the full certificate fingerprint and manual entry uses the displayed computer ID. Pairing codes expire after five minutes. With the phone app in the background, the connection expires after 45 seconds without a heartbeat.
@@ -139,11 +156,11 @@ The relay uses a single DNS name and a registration token for companions. Keep t
 
 ### Connect and invite a phone
 
-1. In the Linux browser dashboard, choose **Over the internet** and save the relay address and registration token. Choose **Create invitation**, then **Copy invitation**.
+1. In the Relay Desktop browser dashboard, choose **Over the internet**. If needed, configure the relay address and registration token. Choose **Create invitation**, then **Copy invitation**.
 2. Share the full invitation with the intended phone user. On Android, open **Over the internet**, paste the invitation, and tap **Request pairing**.
-3. On Linux, check the requesting device name and choose **Approve**. Either device can disconnect. If the connection ends, create a new invitation.
+3. In the dashboard, verify the requesting device name and click **Approve and share**. Either device can disconnect. If the connection ends, create a new invitation.
 
-The invitation can be used once and expires in five minutes. The relay requires an outward internet connection from both devices. Leave the Linux computer awake with the companion running. Saved phones and unattended reconnect are planned separately.
+The invitation can be used once and expires in five minutes. Both devices need internet access. Keep the computer awake and Relay Desktop running.
 
 ## Build the Android app from source
 

@@ -68,6 +68,20 @@ function dashboard() {
     assert.equal(d.calls.filter(x => x === 'input/enable').length, 1, 'Manual disable must stick');
   }
   {
+    const d = dashboard();
+    d.state.compatibility.sessionType = 'windows';
+    d.state.input.platform = 'Windows';
+    await d.refresh();
+    const pending = d.approve(); d.resolveCapture(d.stream); await pending;
+    d.state.inputReady = true; await d.refresh(); await tick();
+    assert.equal(d.calls.filter(x => x === 'input/enable').length, 0, 'Windows requires explicit control consent');
+    assert(d.element('input-status').textContent.includes('active Windows app'));
+    await d.element('enable-input').onclick(); await tick();
+    assert.equal(d.calls.filter(x => x === 'input/enable').length, 1);
+    await d.element('disable-input').onclick(); await d.refresh(); await tick();
+    assert.equal(d.calls.filter(x => x === 'input/enable').length, 1, 'Disable must remain effective');
+  }
+  {
     const d = dashboard(); const pending = d.approve();
     d.rejectCapture(new Error('Cancelled')); await pending; await tick();
     assert.equal(d.state.connected, 'Phone');

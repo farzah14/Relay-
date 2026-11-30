@@ -1,6 +1,7 @@
 """Session input actions shared by the encrypted LAN and internet transports."""
 
 import os
+import sys
 
 
 INPUT_VERSION = 1
@@ -55,6 +56,8 @@ class InvalidInput(InputError):
 
 
 def detect_session_type(environ=None):
+    if sys.platform == "win32":
+        return "windows"
     env = os.environ if environ is None else environ
     explicit = (env.get("XDG_SESSION_TYPE") or "").strip().lower()
     if explicit and explicit != "unspecified":
@@ -67,8 +70,18 @@ def detect_session_type(environ=None):
 
 
 def probe_desktop(timeout=2.0, environ=None):
-    """Detect the active Linux desktop session and control capabilities non-interactively."""
+    """Detect the desktop session and control capabilities non-interactively."""
     session_type = detect_session_type(environ)
+    if session_type == "windows":
+        from windows_input import WindowsInput, probe_windows
+
+        result = probe_windows()
+        return {
+            "sessionType": "windows",
+            "sessionLabel": "Windows",
+            "backend": WindowsInput if result["controls"] != "unavailable" else None,
+            **result,
+        }
     if session_type == "wayland":
         from wayland_input import WaylandInput, probe_wayland
 
@@ -202,7 +215,7 @@ class InputGrant:
             elif not self.backend.pointer:
                 raise InvalidInput("The laptop did not grant pointer access.")
             if kind in ("point", "tap-point") and bounds is None:
-                raise InvalidInput("Direct taps need a shared single-monitor X11 display.")
+                raise InvalidInput("Direct taps are unavailable for this screen share.")
             if kind == "drag-start":
                 held = True
             elif kind == "drag-end":
