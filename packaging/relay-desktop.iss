@@ -1,3 +1,7 @@
+#if PREPROCVER < EncodeVer(6, 3, 0)
+  #error Inno Setup 6.3 or later is required to build Relay Desktop.
+#endif
+
 [Setup]
 AppId=RelayDesktop.Windows
 AppName=Relay Desktop

@@ -12,10 +12,6 @@ if (-not (Test-Path -LiteralPath $Iscc)) {
 }
 $pythonCommand = Get-Command $Python -ErrorAction Stop
 $Iscc = (Resolve-Path -LiteralPath $Iscc).Path
-$compiler = (Get-Item -LiteralPath $Iscc).VersionInfo
-if ([version]::new($compiler.FileMajorPart, $compiler.FileMinorPart) -lt [version]'6.3') {
-    throw 'Inno Setup 6.3 or later is required; supply -Iscc with the path to ISCC.exe.'
-}
 $project = Split-Path -Parent $PSScriptRoot
 $work = Join-Path ([IO.Path]::GetTempPath()) ("relay-windows-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $work | Out-Null
