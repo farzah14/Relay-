@@ -28,7 +28,7 @@ Extract `Relay-Desktop-Linux-x86_64.zip`. You can run it directly from the extra
 ./install.sh
 ```
 
-This copies the bundle to `${XDG_DATA_HOME:-$HOME/.local/share}/relay-desktop` and registers **Relay Desktop** and its icon in your user application menu so you can delete the extracted download folder. Run `./install.sh` from a newer release to upgrade in place (the previous install is kept if staging or copying fails).
+This copies the bundle to `${XDG_DATA_HOME:-$HOME/.local/share}/relay-desktop` and registers **Relay Desktop** and its icon in your user application menu so you can delete the extracted download folder. Paths containing spaces and custom `XDG_DATA_HOME` / `XDG_CONFIG_HOME` directories are supported. Run `./install.sh` from a newer release to upgrade in place (the previous install is kept if staging or copying fails).
 
 If the system `relay-desktop` `.deb` package is already installed, remove or update the system package first (`sudo apt remove relay-desktop`) before installing the user-local edition.
 
@@ -38,7 +38,7 @@ To remove the user-local installation while preserving your saved Relay settings
 ~/.local/share/relay-desktop/install.sh --uninstall
 ```
 
-Relay opens a local pairing dashboard in your default browser. If launching the browser automatically fails, Relay prints the local `http://127.0.0.1:<port>/#<token>` recovery URL to the terminal so you can open it manually in Firefox, Chrome, or Chromium. Keep the page open during pairing. On Android, install `Relay-Preview-<version>.apk`.
+Relay opens a local pairing dashboard in your default browser and shows a **Desktop compatibility** status bar (session type, control readiness, and any detected issues) before pairing. If launching the browser automatically fails, Relay prints the local `http://127.0.0.1:<port>/#<token>` recovery URL to the terminal so you can open it manually in Firefox, Chrome, or Chromium. Keep the page open during pairing. On Android, install `Relay-Preview-0.8.0.apk` (or `Relay-pairing.apk` when built from source).
 
 ## Desktop requirements and troubleshooting
 
@@ -128,7 +128,7 @@ The browser dashboard displays the computer's address, a computer ID, a pairing 
 
 ## Pair an Android phone
 
-1. Open `Relay-pairing.apk` on an Android 8.0 or later phone. If the previous Relay preview is installed, choose **Update**.
+1. Open `Relay-Preview-0.8.0.apk` (or `dist/Relay-pairing.apk` if built from source) on an Android 8.0 or later phone. If the previous Relay preview is installed, choose **Update**.
 2. Connect your phone and computer to the same Wi-Fi network.
 3. Open Relay on the phone and tap **Scan QR code**. Center the entire QR code and its white border in the camera frame. You can also tap **Enter details manually** and copy the address, computer ID, and code from the Linux window.
 4. Select **Approve and share** on Linux, then select the screen in the browser picker and approve desktop controls. Both devices should show that they are paired.
@@ -181,10 +181,11 @@ The APK is written to `dist/Relay-pairing.apk`. Use the keystore from the previo
 
 ## Build the Linux installer and portable ZIP
 
-Release builds run inside a containerized Ubuntu 22.04 (`x86_64`, glibc 2.35) environment using Docker or Podman, audit all bundled ELF binaries for unresolved shared libraries and `GLIBC_>2.35` requirements, and write `Relay-Desktop-amd64.deb`, `Relay-Desktop-Linux-x86_64.zip`, `SHA256SUMS`, and `build-metadata.json` into `dist/<version>/`:
+Release builds run inside a containerized Ubuntu 22.04 (`x86_64`, glibc 2.35) environment using Docker or Podman, audit all bundled ELF binaries for unresolved shared libraries and `GLIBC_>2.35` requirements, and write `Relay-Desktop-amd64.deb`, `Relay-Desktop-Linux-x86_64.zip`, `SHA256SUMS`, and `build-metadata.json` into `dist/<version>/` (also built automatically by `.github/workflows/build.yml` on pushes to `main`):
 
 ```sh
 ./packaging/build-linux.sh
+(cd dist/0.8.0 && sha256sum -c SHA256SUMS)
 ```
 
 For local host development builds (written to `dist/dev/` and marked non-release):
@@ -193,21 +194,20 @@ For local host development builds (written to `dist/dev/` and marked non-release
 PYTHON=.venv/bin/python ./packaging/build-linux.sh --host-dev
 ```
 
-Run the backend, browser, and isolated X11 checks from the repository root:
+Run the backend, browser, desktop-entry, and isolated X11 checks from the repository root:
 
 ```sh
 .venv/bin/python -m unittest discover -s companion -v
 node web/test-auto-connect.cjs
 node web/test-rtc.cjs
 .venv/bin/python companion/check_x11_shortcuts.py
+desktop-file-validate packaging/relay-desktop.desktop
+bash -n packaging/build-linux.sh packaging/install.sh
 ```
 
 ## Verification
 
-- Relay 0.5.3 delivered about 20 fps with a changing X11 desktop over local HTTPS and the local internet relay. In a separate synthetic run with 24 KB frames and 120 ms added before each acknowledgement, throughput increased from 7.2 fps on 0.5.1 to 20 fps. Real network and phone performance depends on bandwidth, capture, and decoding.
-- Android 9 and 15 runtime tests covered the fullscreen and disconnect icons, pinch zoom, two-finger panning, and preservation of the zoomed region when the JPEG size changes.
-- Relay 0.5.1 mapped taps and drags to the expected points on a shared X11 monitor over LAN and a local relay. The Android QR decoder read the dashboard code in normal, rotated, inverted, and reduced-contrast test frames. Live camera capture and fullscreen gestures on a physical Android phone still need device verification.
-- Relay 0.5.0 was tested with X.Org Server 21.1.16 (Xvfb), Chromium, and a Tk editor over LAN HTTPS and a local instance of the internet relay with inner TLS. Checks covered movement, clicks, scroll, drag, Unicode paste, special keys, approval, and drag release on disconnect. Both connection modes also passed through the earlier polling interface.
-- In one local run with a continuously changing desktop, the client received 15.0 fps over LAN and 14.9 fps through the local relay. Across 16 input samples per path, the longest input-to-acknowledgement times were 2 ms and 7 ms, and the longest input-to-updated-JPEG times were 124 ms and 157 ms. A physical phone and real internet path are needed to measure end-to-end latency.
-- GNOME Shell 48.7 with the GNOME portal 48.0 accepted pointer, keyboard, and clipboard commands in the Relay 0.4.0 tests. In 0.5.0, the Wayland D-Bus integration tests passed for denial, cancellation, revocation, keyboard fallback, and clipboard transfer. KDE Wayland and the new Android layouts still need device verification.
-- Both Linux packages were built on Ubuntu 22.04 and smoke-tested on Debian 13.
+- Current automated suite: 53 backend tests (`companion/test_*.py`, covering pairing, streaming, WebRTC signaling, shortcuts, session selection, Wayland/X11 capability probes, view-only fallback, browser launch recovery, and `install.sh` install/upgrade/recovery/uninstall), both Node browser checks (`web/test-auto-connect.cjs`, `web/test-rtc.cjs`), `desktop-file-validate`, and the isolated `Xvfb`/`XTest` check (`companion/check_x11_shortcuts.py`) pass.
+- Containerized Ubuntu 22.04 release artifact verification (`ubuntu:22.04`, `debian:13`, Fedora, Arch) and live graphical desktop/browser sessions remain `NOT_RUN` locally where Docker is inactive; see the compatibility matrix above before advertising distro support.
+- Historical baseline (0.5.x): Relay 0.5.3 delivered about 20 fps with a changing X11 desktop over local HTTPS and the local internet relay (7.2 fps to 20 fps in a synthetic 24 KB / 120 ms ack-delay run).
+- Historical baseline (0.4.0–0.5.1): Android 9/15 runtime tests covered fullscreen/disconnect, pinch zoom, and panning; X.Org 21.1.16 (`Xvfb`) and GNOME Shell 48.7 / GNOME portal 48.0 passed synthetic and D-Bus integration checks.
